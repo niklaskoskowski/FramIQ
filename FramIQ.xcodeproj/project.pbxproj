@@ -23,6 +23,7 @@
 		78E8367395746F26CADC0DDE /* ProjectView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D84A3311DAD5CFFF880F9D8 /* ProjectView.swift */; };
 		87D2F0370737D7EC93F7C6C4 /* SharingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7094D7F56155DBC9E675B0C7 /* SharingView.swift */; };
 		9C68A359A911383C701F79B2 /* ImageCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = 76EC8E5E8629D8DBD8C5FD86 /* ImageCache.swift */; };
+		C45D40108AF51AA9303A9690 /* CameraSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3BC58178DAB531179962D725 /* CameraSheet.swift */; };
 		C6B1B44CCDBE21E9BFB93A55 /* GalleryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D821809014AEC428697EEA4C /* GalleryView.swift */; };
 		CC06643BB17A859A46B971BE /* Learning.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D0905FF2A71839A22EFAFD3 /* Learning.swift */; };
 		D566801BD779813474274B24 /* PeopleView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 526501FAACC643E01FF1F7A6 /* PeopleView.swift */; };
@@ -40,6 +41,7 @@
 		2D0905FF2A71839A22EFAFD3 /* Learning.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Learning.swift; sourceTree = "<group>"; };
 		339A45D4BF199462968243B9 /* FramIQApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FramIQApp.swift; sourceTree = "<group>"; };
 		37ABD96314B579D4137F7EA5 /* FramIQ.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = FramIQ.entitlements; sourceTree = "<group>"; };
+		3BC58178DAB531179962D725 /* CameraSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CameraSheet.swift; sourceTree = "<group>"; };
 		3D84A3311DAD5CFFF880F9D8 /* ProjectView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectView.swift; sourceTree = "<group>"; };
 		3EFE6AACDC2436A4E68702FD /* AppCommands.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppCommands.swift; sourceTree = "<group>"; };
 		526501FAACC643E01FF1F7A6 /* PeopleView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeopleView.swift; sourceTree = "<group>"; };
@@ -97,6 +99,7 @@
 				B2110AABAB51F579E81FB57B /* AppModel.swift */,
 				AE7E5D41850666DAE255D3EF /* Assets.xcassets */,
 				9B77FB009A32464EFEABB1B6 /* AutomaticSheet.swift */,
+				3BC58178DAB531179962D725 /* CameraSheet.swift */,
 				0E1E8173B14E4AF7B9D43C22 /* Credits.html */,
 				B38E2D3F20BB02B84482568E /* CullView.swift */,
 				C4273A2B1BDE47D0DFB4EB60 /* EditView.swift */,
@@ -209,6 +212,7 @@
 				71EF673F3C4B3E68D71E70B8 /* AppCommands.swift in Sources */,
 				0D5BDE45D88C1F4EEA9ADC91 /* AppModel.swift in Sources */,
 				E258D43F631A489111288597 /* AutomaticSheet.swift in Sources */,
+				C45D40108AF51AA9303A9690 /* CameraSheet.swift in Sources */,
 				75D746565C3EB817B7A767F9 /* CullView.swift in Sources */,
 				E22D88D760E723EE9733318F /* EditView.swift in Sources */,
 				E0CC2A9A69863CC3DFB9AC3C /* ExportView.swift in Sources */,

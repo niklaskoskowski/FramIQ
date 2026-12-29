@@ -24,7 +24,10 @@ struct AppCommands: Commands {
             Divider()
             Button("Fotos hinzufügen …") { model.chooseFolders() }.keyboardShortcut("i").disabled(model.engine == nil)
             Button("Von Karte kopieren …") { model.sheet = .copyCard }.keyboardShortcut("i", modifiers: [.command, .shift]).disabled(model.engine == nil)
-            Toggle("Auf neue Fotos warten", isOn: Binding { model.isWatching } set: { model.watch($0) }).disabled(model.engine == nil)
+            Toggle("Auf neue Fotos warten", isOn: Binding { model.isWatching } set: { model.watch($0) }).disabled(model.engine == nil || model.tether != nil)
+            if model.tether == nil { Button("Kamera verbinden …") { model.sheet = .camera }.disabled(model.engine == nil) }
+            else { Button("Kamera trennen") { model.disconnectCamera() } }
+            Button("Auslösen") { model.triggerCamera() }.keyboardShortcut("t").disabled(model.tether?.state != .ready || model.tether?.canTrigger != true)
             Button("Verschobenen Ordner suchen …") { model.relinkMissingSource() }.disabled(model.missingSources.isEmpty)
             Divider()
             Button("Gesichtsdaten löschen …") { model.deletePeople() }.disabled(!model.data.info.recognizesPeople || model.isWorking)

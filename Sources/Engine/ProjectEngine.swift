@@ -1,4 +1,5 @@
 @_exported import AnalysisKit
+@_exported import CameraKit
 @_exported import CaptionKit
 @_exported import CullingKit
 @_exported import DevelopKit

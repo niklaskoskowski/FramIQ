@@ -25,7 +25,7 @@ final class AppModel {
     /// What a click in the gallery does.
     enum ClickAction: Hashable { case open, verdict(Verdict), stars(Int), color(ColorLabel) }
     enum Order: String, CaseIterable { case date = "Nach Datum", score = "Beste zuerst" }
-    enum Sheet: Identifiable { case autoCull, automatic, copyCard, details, pasteParts, savePreset; var id: Self { self } }
+    enum Sheet: Identifiable { case autoCull, automatic, camera, copyCard, details, pasteParts, savePreset; var id: Self { self } }
     /// Limits the photos to one person, shown inside the search field.
     struct PersonToken: Identifiable, Hashable { var id: String; var name: String }
     struct Job { var label: String; var done = 0; var total = 0 }
@@ -85,6 +85,7 @@ final class AppModel {
     var sharing = Sharing()
     var sites = Sites()
     private var watcher: FolderWatcher?
+    private(set) var tether: Tether?
     @ObservationIgnored private var isTakingArrivals = false
     @ObservationIgnored private var arrivesAgain = false
     private var task: Task<Void, Never>?
@@ -116,6 +117,7 @@ final class AppModel {
 
     func close() {
         stopSharing()
+        disconnectCamera()
         (watcher, isTakingArrivals, arrivesAgain) = (nil, false, false)
         learned.task?.cancel()
         // Keeps the project file up to date. If its disk is missing, the project itself still has everything.
@@ -276,6 +278,36 @@ final class AppModel {
         }
         watcher = FolderWatcher(data.sources.values.map(\.url)) { [weak self] in Task { @MainActor in self?.takeArrivals() } }
         takeArrivals()
+    }
+
+    /// Photos taken with a connected camera come into the project at once.
+    func connect(_ camera: any Camera, folder: URL) {
+        guard let engine else { return }
+        disconnectCamera()
+        // A folder inside of a known one is watched already. As a folder of its own, its photos would appear twice.
+        let path = folder.standardizedFileURL.path + "/"
+        if !data.sources.values.contains(where: { path.hasPrefix($0.url.standardizedFileURL.path + "/") }) {
+            guard attempt("Der Ordner konnte nicht geöffnet werden.", { _ = try engine.store.source(for: folder) }) else { return }
+            refresh()
+        }
+        watch(true)
+        tether = Tether(camera, folder: folder, accepts: { FileKind(url: URL(filePath: $0)) != nil }) { [weak self] ended, error in
+            guard let self, tether === ended else { return }
+            tether = nil
+            show("Die Kamera ist nicht mehr verbunden.", error ?? CameraError.disconnected)
+        }
+    }
+
+    func disconnectCamera() {
+        guard let tether else { return }
+        self.tether = nil
+        tether.disconnect()
+        watch(false)
+    }
+
+    func triggerCamera() {
+        guard let tether, tether.state == .ready, tether.canTrigger else { return }
+        Task { do { try await tether.trigger() } catch { show("Die Kamera hat nicht ausgelöst.", error) } }
     }
 
     private func takeArrivals() {

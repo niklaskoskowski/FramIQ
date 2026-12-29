@@ -206,7 +206,7 @@ extension ProjectEngine {
         let lut = try a.lutID.flatMap { id in snapshot.luts.first { $0.id == id } }.map { PreparedLUT(try cube(for: $0), input: $0.input) }
         let aids = try await aids(for: photoID, a, snapshot)
         var image = try open(photo, source: source, flat: lut.map { $0.input != .rec709 } ?? false).render(a, lut: lut, aids: aids)
-        let scale = longEdge.map { Double($0) / max(image.extent.width, image.extent.height) } ?? 1
+        let scale: Double = longEdge.map { Double($0) / max(image.extent.width, image.extent.height) } ?? 1
         if scale < 1 { image = image.applyingFilter("CILanczosScaleTransform", parameters: [kCIInputScaleKey: scale]) }
         return Self.jpeg(image, quality: 0.92)
     }

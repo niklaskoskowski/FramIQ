@@ -30,7 +30,7 @@ let package = Package(
         .target(name: "ExportKit", dependencies: ["FramIQCore", "DevelopKit", "ImportKit"]),
         .target(name: "Engine", dependencies: [
             "FramIQCore", "PerformanceKit", "CullingKit", "ProjectStore", "LensKit",
-            "ImportKit", "AnalysisKit", "DevelopKit", "ExportKit", "PeopleKit", "RetouchKit", "CaptionKit", "StyleKit", "WebServer", "SiteKit",
+            "ImportKit", "AnalysisKit", "DevelopKit", "ExportKit", "PeopleKit", "RetouchKit", "CaptionKit", "StyleKit", "WebServer", "SiteKit", "CameraKit",
         ]),
         .target(name: "PeopleKit", dependencies: ["FramIQCore"]),
         // Covering removed objects takes minutes without optimization, also in tests.
@@ -40,6 +40,7 @@ let package = Package(
         .target(name: "WebServer", dependencies: ["FramIQCore", .product(name: "Hummingbird", package: "hummingbird")], resources: [.copy("Resources")]),
         .target(name: "SiteKit", dependencies: ["FramIQCore", "WebServer"], resources: [.copy("Resources")]),
         .target(name: "UpdateKit"),
+        .target(name: "CameraKit"),
         .target(name: "DemoKit"),
         .executableTarget(name: "framiqctl", dependencies: ["Engine", "DemoKit"]),
         .testTarget(name: "CullingKitTests", dependencies: ["CullingKit", "PerformanceKit"]),
@@ -51,6 +52,7 @@ let package = Package(
         .testTarget(name: "StyleKitTests", dependencies: ["StyleKit"]),
         .testTarget(name: "WebServerTests", dependencies: ["WebServer"]),
         .testTarget(name: "SiteKitTests", dependencies: ["SiteKit"]),
+        .testTarget(name: "CameraKitTests", dependencies: ["CameraKit"]),
         .testTarget(name: "UpdateKitTests", dependencies: ["UpdateKit"]),
         .testTarget(name: "EngineTests", dependencies: ["Engine", "DemoKit"]),
     ],

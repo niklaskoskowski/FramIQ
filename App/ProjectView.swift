@@ -27,6 +27,7 @@ struct ProjectView: View {
                     } actions: {
                         Button("Fotos hinzufügen …") { model.chooseFolders() }.buttonStyle(.borderedProminent)
                         Button("Von Karte kopieren …") { model.sheet = .copyCard }
+                        Button("Kamera verbinden …") { model.sheet = .camera }
                         if !model.isWatching { Button("Auf neue Fotos warten …") { model.watch(true) }.help("Zeigt Fotos sofort, die eine Kamera oder ein anderes Programm in einem Ordner sichert.") }
                     }
                 } else {
@@ -54,6 +55,7 @@ struct ProjectView: View {
             switch sheet {
             case .autoCull: AutoCullSheet()
             case .automatic: AutomaticSheet()
+            case .camera: CameraSheet()
             case .copyCard: CopyCardSheet()
             case .details: ProjectDetailsSheet()
             case .pasteParts: PartsSheet(savesPreset: false)
@@ -102,7 +104,7 @@ struct GroupSidebar: View {
         .overlay {
             if model.groups.isEmpty, !model.data.photos.isEmpty { Text("Keine Fotos").foregroundStyle(.secondary) }
         }
-        .safeAreaInset(edge: .bottom) { JobStatus() }
+        .safeAreaInset(edge: .bottom, spacing: 0) { VStack(spacing: 0) { TetherBar(); JobStatus() } }
     }
 }
 
@@ -168,7 +170,7 @@ struct JobStatus: View {
         } else if !model.data.failures.isEmpty {
             notice(model.data.failures.count == 1 ? "Eine Datei ist nicht lesbar." : "\(model.data.failures.count) Dateien sind nicht lesbar.", action: "Erneut prüfen") { model.retryFailures() }
                 .help(model.data.failures.prefix(20).compactMap { model.photos[$0.photoID]?.fileName }.joined(separator: "\n"))
-        } else if model.isWatching {
+        } else if model.isWatching, model.tether == nil {
             HStack {
                 Text("Wartet auf neue Fotos").foregroundStyle(.secondary)
                 Spacer()
