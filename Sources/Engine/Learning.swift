@@ -22,8 +22,7 @@ extension ProjectEngine {
                 let faces = (snapshot.faces[photo.id] ?? []).filter(\.isMain).map(\.rect)
                 if let final = snapshot.edits[photo.id]?.adjustments, let vector = embeddings[photo.id]?.values, let image = unedited(photo, snapshot),
                    let auto = AutoCorrection.suggest(for: image, faces: faces) {
-                    let day = photo.capturedAt.map { Calendar.current.startOfDay(for: $0).formatted(.iso8601.year().month().day()) } ?? ""
-                    examples.append((photo.id, Style.Example(shoot: "\(snapshot.info.id)/\(day)", embedding: vector, final: final, auto: auto)))
+                    examples.append((photo.id, Style.Example(shoot: Self.shoot(of: photo, in: snapshot), embedding: vector, final: final, auto: auto)))
                 }
             }
             progress(done.increment(), finished.count)

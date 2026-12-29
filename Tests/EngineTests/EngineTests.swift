@@ -1,6 +1,6 @@
 import CoreImage
 import DemoKit
-import Engine
+@testable import Engine
 import Foundation
 import ImageIO
 import Testing
@@ -252,6 +252,44 @@ import Testing
         let added = try #require(other.store.snapshot().luts.first)
         _ = try other.cube(for: added)
         #expect(try other.store.snapshot().luts.count == 1)
+    }
+
+    // MARK: Automatic framing and learning from exports
+
+    @Test func learnsFromFinishedExports() async throws {
+        let engine = ProjectEngine(store: try .create(at: project)), finished = folder.appending(path: "Fertig")
+        try engine.addFolder(photos)
+        try await engine.process(mode: .maximum)
+        let snapshot = try engine.store.snapshot(), chosen = snapshot.photos.filter { $0.rawPath == nil && snapshot.scores[$0.id] != nil }.prefix(4)
+        var a = Adjustments(); a.exposure = 0.3; a.saturation = -30; a.temperature = 15
+        try engine.store.apply("Look", edits: chosen.map { Edit(photoID: $0.id, adjustments: a) })
+        var settings = ExportSettings(); settings.fileName = "Kunde {name}"
+        #expect(try await engine.export(chosen.map(\.id), to: finished, settings: settings, mode: .maximum).isEmpty)
+        let found = try await engine.learnFromExports(in: finished, mode: .maximum)
+        #expect(found.fileCount == chosen.count && Set(found.edits.keys).isSubset(of: Set(chosen.map(\.id))) && found.edits.count >= 2, "\(found.fileCount) \(found.edits.count)")
+        // A dark photo in a single color says nothing about the white balance.
+        let colorful = found.edits.filter { id, _ in chosen.contains { $0.id == id && DemoShoot.burst.contains($0.baseName) } }
+        #expect(!colorful.isEmpty && colorful.values.allSatisfy { abs($0.temperature - 15) < 8 && abs($0.exposure - 0.3) < 0.1 })
+        // The project's own photos are no finished versions of themselves.
+        #expect(try await engine.learnFromExports(in: photos, mode: .maximum).fileCount == 0)
+    }
+
+    @Test func framingLeavesPhotosWithoutPeopleAlone() async throws {
+        let engine = ProjectEngine(store: try .create(at: project))
+        try engine.addFolder(photos)
+        try await engine.process(mode: .maximum)
+        let edits = try engine.store.snapshot().photos.map { Edit(photoID: $0.id) }
+        #expect(try await engine.reframe(edits, straightens: false, portrait: .half, mode: .maximum).isEmpty)
+    }
+
+    @Test func headsAreNotLostByStraightening() {
+        var level = Adjustments(); level.straighten = 6
+        let corner = UnitRect(x: 0.01, y: 0.01, width: 0.1, height: 0.15), middle = UnitRect(x: 0.45, y: 0.4, width: 0.1, height: 0.15)
+        #expect(ProjectEngine.isLost(corner, from: .neutral, to: level, width: 6000, height: 4000))
+        #expect(!ProjectEngine.isLost(middle, from: .neutral, to: level, width: 6000, height: 4000))
+        // Somebody seen from behind has no face, but a head.
+        #expect(ProjectEngine.heads(faces: [], bodies: [UnitRect(x: 0.4, y: 0.2, width: 0.2, height: 0.7)]).count == 1)
+        #expect(ProjectEngine.heads(faces: [UnitRect(x: 0.47, y: 0.25, width: 0.06, height: 0.1)], bodies: [UnitRect(x: 0.4, y: 0.2, width: 0.2, height: 0.7)]).count == 1)
     }
 
     // MARK: Project file

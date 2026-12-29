@@ -67,11 +67,14 @@ struct AppCommands: Commands {
             }
             .disabled(!canUseKeys)
             Divider()
+            Button("Auswählen und bearbeiten …") { model.sheet = .automatic }.disabled(!model.canAutoCull || model.isBlocked)
             Button("Licht und Farbe automatisch") { if let id = model.photoID { model.autoCorrect([id]) } }
                 .keyboardShortcut("u").disabled(model.photoID == nil || model.isBlocked)
             Button("Alle behaltenen Fotos automatisch korrigieren") { model.autoCorrect(model.kept) }.disabled(model.kept.isEmpty || model.isBlocked)
             Button("Alle behaltenen Fotos im eigenen Stil bearbeiten") { model.applyStyle(model.kept) }
                 .disabled(!model.learned.style.isUsable || model.kept.isEmpty || model.isBlocked)
+            Button("Stil aus fertigen Fotos lernen …") { model.learnFromExports() }.disabled(model.data.scores.isEmpty || model.isBlocked)
+                .help("Vergleicht exportierte Fotos mit ihren Originalen in diesem Projekt")
             Button("Szene an dieses Foto angleichen") { model.matchScene() }.disabled(model.sceneToMatch.isEmpty || model.isBlocked)
             Button("Bildtexte für behaltene Fotos vorschlagen") { model.writeCaptions(model.kept) }.disabled(model.kept.isEmpty || model.isBlocked)
             Divider()
@@ -81,6 +84,8 @@ struct AppCommands: Commands {
                 Button("Ausgewählte Einstellungen einfügen …") { model.sheet = .pasteParts }.disabled(model.copiedLook == nil)
                 Button("Look auf ganze Gruppe anwenden") { model.applyLookToGroup() }
                 Divider()
+                Button("Automatisch gerade richten") { model.reframe(current, straightens: true) }.disabled(model.isBlocked)
+                Menu("Auf Personen zuschneiden") { ForEach(PortraitCrop.allCases) { crop in Button(crop.title) { model.reframe(current, portrait: crop) } } }.disabled(model.isBlocked)
                 Button("Nach links drehen") { model.turn(current, clockwise: false) }.keyboardShortcut("[", modifiers: .command)
                 Button("Nach rechts drehen") { model.turn(current, clockwise: true) }.keyboardShortcut("]", modifiers: .command)
                 Button("Spiegeln") { model.mirror(current) }

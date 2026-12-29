@@ -58,9 +58,12 @@ struct GalleryView: View {
             ToolbarItemGroup {
                 Toggle("Fotos auswählen", systemImage: "checkmark.circle", isOn: Binding { model.selection != nil } set: { model.selection = $0 ? [] : nil })
                     .help("Mehrere Fotos auswählen (⌘-Klick)")
-                Button("Auto-Auswahl …", systemImage: "wand.and.stars") { model.sheet = .autoCull }
+                Menu {
+                    Button("Auto-Auswahl …") { model.sheet = .autoCull }
+                    Button("Auswählen und bearbeiten …") { model.sheet = .automatic }.disabled(model.isBlocked)
+                } label: { Label("Automatisch", systemImage: "wand.and.stars").accessibilityLabel("Automatisch") }
                     .disabled(!model.canAutoCull)
-                    .help("Vorschläge für alle Serien ansehen")
+                    .help("Vorschläge für alle Serien ansehen oder in einem Durchgang auswählen, korrigieren und zuschneiden")
             }
         }
     }
@@ -117,6 +120,11 @@ struct GalleryView: View {
             }
             Divider()
             if !model.presets.isEmpty { Menu("Vorgabe anwenden") { ForEach(model.presets) { preset in Button(preset.name) { model.apply(preset, to: targets) } } } }
+            Group {
+                Button("Automatisch gerade richten") { model.reframe(targets, straightens: true) }
+                Menu("Auf Personen zuschneiden") { ForEach(PortraitCrop.allCases) { crop in Button(crop.title) { model.reframe(targets, portrait: crop) } } }
+            }
+            .disabled(model.isBlocked)
             Button("Nach links drehen") { model.turn(targets, clockwise: false) }
             Button("Nach rechts drehen") { model.turn(targets, clockwise: true) }
             Divider()

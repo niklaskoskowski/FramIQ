@@ -52,6 +52,7 @@ struct ProjectView: View {
         .sheet(item: $model.sheet) { sheet in
             switch sheet {
             case .autoCull: AutoCullSheet()
+            case .automatic: AutomaticSheet()
             case .copyCard: CopyCardSheet()
             case .details: ProjectDetailsSheet()
             case .pasteParts: PartsSheet(savesPreset: false)

@@ -480,7 +480,15 @@ private struct EditInspector: View {
                 }
                 if session.draft.crop.width < 0.999 { position("Waagerecht", \.x, size: \.width) }
                 if session.draft.crop.height < 0.999 { position("Senkrecht", \.y, size: \.height) }
+                if model.data.faces[model.photoID ?? ""]?.contains(where: \.isMain) == true {
+                    Menu("Auf Personen zuschneiden") {
+                        ForEach(PortraitCrop.allCases) { crop in Button(crop.title) { if let id = model.photoID { model.reframe([id], portrait: crop) } } }
+                    }
+                    .fixedSize()
+                    .disabled(model.isBlocked)
+                }
                 slider("Gerade richten", \.straighten, in: -15...15, digits: 1)
+                Button("Automatisch gerade richten") { if let id = model.photoID { model.reframe([id], straightens: true) } }.disabled(model.isBlocked)
                 LabeledContent("Drehen") {
                     Button("Nach links drehen", systemImage: "rotate.left") { reframe("Drehen") { $0.turn(clockwise: false) } }.help("Nach links drehen")
                     Button("Nach rechts drehen", systemImage: "rotate.right") { reframe("Drehen") { $0.turn(clockwise: true) } }.help("Nach rechts drehen")

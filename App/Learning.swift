@@ -95,6 +95,30 @@ extension AppModel {
         }
     }
 
+    /// Learns from photos that were edited elsewhere, by comparing them with their originals in this project.
+    func learnFromExports() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.prompt = "Fotos vergleichen"
+        panel.message = "Ordner mit fertigen Fotos wählen, deren Originale in diesem Projekt sind."
+        guard panel.runModal() == .OK, let folder = panel.url else { return }
+        run("Fertige Fotos werden verglichen") { engine in
+            let report = self.report()
+            let found = try await engine.learnFromExports(in: folder, mode: self.powerMode) { report($0, $1) }
+            guard !found.examples.isEmpty else {
+                self.alert = Alert(title: "Zu keinem Foto wurde ein Original gefunden.", text: found.fileCount == 0 ? "In dem Ordner sind keine anderen Fotos als im Projekt." : "Verglichen werden Dateiname, Aufnahmezeit und Bildinhalt.")
+                return
+            }
+            var style = self.learned.style
+            let project = self.data.info.id + "-exports"
+            style = await Task.detached(priority: .userInitiated) { [style] in var style = style; style.update(project: project, with: found.examples); return style }.value
+            try ProfileStore.standard.save(style)
+            self.learned.style = style
+            self.alert = Alert(title: "\(found.examples.count) von \(found.fileCount) Fotos wurden erkannt.", text: "Eigener Stil: \(self.learned.styleStatus)")
+        }
+    }
+
     // MARK: Look
 
     /// Automatic correction plus the learned style. Finished photos stay as they are.

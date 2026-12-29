@@ -124,6 +124,16 @@ extension AdjustmentPart {
     }
 }
 
+extension PortraitCrop {
+    var title: String {
+        switch self {
+        case .close: "Kopf und Schultern"
+        case .half: "Oberkörper"
+        case .full: "Ganze Person"
+        }
+    }
+}
+
 extension WhiteBalance.Light {
     var title: String {
         switch self {

@@ -91,17 +91,21 @@ struct FacePicture: View {
 struct Thumbnail: View {
     @Environment(AppModel.self) private var model
     let photoID: String
+    /// Shows these adjustments instead of the saved ones.
+    var preview: Adjustments?
+    /// Shows the whole picture instead of filling the space.
+    var showsAll = false
     @State private var image: CGImage?
 
     private struct Key: Equatable { var id: String; var isAnalyzed: Bool; var adjustments: Adjustments? }
 
     var body: some View {
-        let edit = model.data.edits[photoID].flatMap { $0.adjustments.isNeutral ? nil : $0.adjustments }
+        let edit = (preview ?? model.data.edits[photoID]?.adjustments).flatMap { $0.isNeutral ? nil : $0 }
         // Reserve the space, so nothing moves when the picture arrives.
-        Rectangle().fill(.quaternary)
+        Rectangle().fill(showsAll ? AnyShapeStyle(.clear) : AnyShapeStyle(.quaternary))
             .overlay {
                 if let image = image ?? edit.flatMap({ model.thumbnails.cachedEdited(photoID, $0) }) ?? model.thumbnails.cached(photoID, .thumbnail) {
-                    Image(decorative: image, scale: 1).resizable().scaledToFill()
+                    Image(decorative: image, scale: 1).resizable().aspectRatio(contentMode: showsAll ? .fit : .fill)
                 }
             }
             .clipShape(.rect(cornerRadius: 6))

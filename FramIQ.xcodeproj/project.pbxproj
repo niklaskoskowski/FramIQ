@@ -27,6 +27,7 @@
 		DF17800A0827BBC133F44768 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = AE7E5D41850666DAE255D3EF /* Assets.xcassets */; };
 		E0CC2A9A69863CC3DFB9AC3C /* ExportView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 06CAC9E092940B570B6CC1D3 /* ExportView.swift */; };
 		E22D88D760E723EE9733318F /* EditView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4273A2B1BDE47D0DFB4EB60 /* EditView.swift */; };
+		E258D43F631A489111288597 /* AutomaticSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B77FB009A32464EFEABB1B6 /* AutomaticSheet.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -44,6 +45,7 @@
 		71691FD4D92FD1899D75AAE6 /* Titles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Titles.swift; sourceTree = "<group>"; };
 		76EC8E5E8629D8DBD8C5FD86 /* ImageCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImageCache.swift; sourceTree = "<group>"; };
 		81CE5C98C1F8C984D3BC9C2D /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		9B77FB009A32464EFEABB1B6 /* AutomaticSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutomaticSheet.swift; sourceTree = "<group>"; };
 		9CF092776411F6D07D15AAE9 /* FramIQ.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = FramIQ.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		AE7E5D41850666DAE255D3EF /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		B2110AABAB51F579E81FB57B /* AppModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModel.swift; sourceTree = "<group>"; };
@@ -90,6 +92,7 @@
 				3EFE6AACDC2436A4E68702FD /* AppCommands.swift */,
 				B2110AABAB51F579E81FB57B /* AppModel.swift */,
 				AE7E5D41850666DAE255D3EF /* Assets.xcassets */,
+				9B77FB009A32464EFEABB1B6 /* AutomaticSheet.swift */,
 				0E1E8173B14E4AF7B9D43C22 /* Credits.html */,
 				B38E2D3F20BB02B84482568E /* CullView.swift */,
 				C4273A2B1BDE47D0DFB4EB60 /* EditView.swift */,
@@ -199,6 +202,7 @@
 			files = (
 				71EF673F3C4B3E68D71E70B8 /* AppCommands.swift in Sources */,
 				0D5BDE45D88C1F4EEA9ADC91 /* AppModel.swift in Sources */,
+				E258D43F631A489111288597 /* AutomaticSheet.swift in Sources */,
 				75D746565C3EB817B7A767F9 /* CullView.swift in Sources */,
 				E22D88D760E723EE9733318F /* EditView.swift in Sources */,
 				E0CC2A9A69863CC3DFB9AC3C /* ExportView.swift in Sources */,

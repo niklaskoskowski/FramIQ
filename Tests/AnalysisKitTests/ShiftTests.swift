@@ -39,3 +39,30 @@ struct ShiftTests {
         #expect(shift.match < 0)
     }
 }
+
+struct TiltTests {
+    /// A house front with windows in front of a level horizon, turned clockwise.
+    private func street(tilt: Double) -> CGImage {
+        let context = CGContext(data: nil, width: 1200, height: 800, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        context.translateBy(x: 600, y: 400); context.rotate(by: -tilt * .pi / 180); context.translateBy(x: -600, y: -400)
+        context.setFillColor(CGColor(gray: 0.85, alpha: 1)); context.fill(CGRect(x: -400, y: 300, width: 2000, height: 1000))
+        context.setFillColor(CGColor(gray: 0.25, alpha: 1)); context.fill(CGRect(x: -400, y: -400, width: 2000, height: 700))
+        for house in 0..<4 {
+            context.setFillColor(CGColor(gray: 0.4 + Double(house) * 0.1, alpha: 1)); context.fill(CGRect(x: 60 + house * 280, y: 300, width: 230, height: 180 + house * 50))
+            context.setFillColor(CGColor(gray: 0.1, alpha: 1))
+            for window in 0..<6 { context.fill(CGRect(x: 80 + house * 280 + window % 3 * 70, y: 330 + window / 3 * 70, width: 40, height: 45)) }
+        }
+        return context.makeImage()!
+    }
+
+    @Test(arguments: [-6.0, -3, 2, 5]) func edgesShowTheTilt(tilt: Double) throws {
+        let found = try #require(TiltFinder.lines(in: street(tilt: tilt)))
+        #expect(abs(found.angle - tilt) <= 0.3 && found.clarity > 1.2)
+    }
+
+    @Test func levelPhotosStayAsTheyAre() async { #expect(await TiltFinder.find(in: street(tilt: 0)) == nil) }
+    @Test func natureWithoutLinesStaysAsItIs() async {
+        let gray = CGContext(data: nil, width: 600, height: 400, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!.makeImage()!
+        #expect(await TiltFinder.find(in: gray) == nil)
+    }
+}

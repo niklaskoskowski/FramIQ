@@ -25,7 +25,7 @@ final class AppModel {
     /// What a click in the gallery does.
     enum ClickAction: Hashable { case open, verdict(Verdict), stars(Int), color(ColorLabel) }
     enum Order: String, CaseIterable { case date = "Nach Datum", score = "Beste zuerst" }
-    enum Sheet: Identifiable { case autoCull, copyCard, details, pasteParts, savePreset; var id: Self { self } }
+    enum Sheet: Identifiable { case autoCull, automatic, copyCard, details, pasteParts, savePreset; var id: Self { self } }
     /// Limits the photos to one person, shown inside the search field.
     struct PersonToken: Identifiable, Hashable { var id: String; var name: String }
     struct Job { var label: String; var done = 0; var total = 0 }
@@ -527,7 +527,7 @@ final class AppModel {
         }
     }
 
-    private func updateGroups() {
+    func updateGroups() {
         let kinds: Set<GroupKind> = switch grouping {
         case .series: GroupKind.series
         case .similar: [.similar]
@@ -661,13 +661,17 @@ final class AppModel {
     }
 
     func apply(_ proposals: [Proposal]) {
-        save("Auto-Auswahl", decisions: proposals.filter { $0.verdict != .undecided }.map {
+        save("Auto-Auswahl", decisions: decisions(proposals))
+        updateGroups()
+    }
+
+    func decisions(_ proposals: [Proposal]) -> [Decision] {
+        proposals.filter { $0.verdict != .undecided }.map {
             var decision = decision($0.photoID)
             decision.verdict = $0.verdict
             decision.reason = $0.reason.text
             return decision
-        })
-        updateGroups()
+        }
     }
 
     /// Accepts the suggestions for everything still open in this series and moves on.
@@ -765,6 +769,22 @@ final class AppModel {
 
     private func change(_ label: String, _ ids: some Sequence<String>, _ body: (inout Adjustments) -> Void) {
         save(label, edits: ids.map { var edit = edit($0); body(&edit.adjustments); return edit })
+    }
+
+    /// Levels photos or crops them around people. Works on the edit as it is.
+    func reframe(_ ids: Set<String>, straightens: Bool = false, portrait: PortraitCrop? = nil) {
+        let edits = ids.map { id in
+            var edit = edit(id)
+            if straightens { edit.adjustments.straighten = 0 }
+            return edit
+        }
+        run(straightens ? "Horizont wird gesucht" : "Fotos werden zugeschnitten", total: edits.count) { engine in
+            let report = self.report()
+            let changed = try await engine.reframe(edits, straightens: straightens, portrait: portrait, mode: self.powerMode) { report($0, edits.count) }
+            try Task.checkCancellation()
+            if !changed.isEmpty { self.save(straightens ? "Gerade richten" : "Zuschnitt", edits: changed) }
+            else { self.alert = Alert(title: straightens ? "Es wurde kein eindeutig schiefer Horizont gefunden." : "Hier lässt sich nichts sinnvoll zuschneiden.") }
+        }
     }
 
     func turn(_ ids: Set<String>, clockwise: Bool) { change("Drehen", ids) { $0.turn(clockwise: clockwise) } }

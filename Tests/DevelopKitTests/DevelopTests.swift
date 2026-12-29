@@ -245,6 +245,85 @@ struct WhiteBalanceTests {
     }
 }
 
+struct PortraitCropTests {
+    private struct Dice: RandomNumberGenerator {
+        var state: UInt64 = 0x1234_5678_9ABC_DEF1
+        mutating func next() -> UInt64 { state ^= state << 13; state ^= state >> 7; state ^= state << 17; return state }
+    }
+
+    @Test(arguments: PortraitCrop.allCases) func neverCutsAHead(crop: PortraitCrop) {
+        var dice = Dice(), used = 0
+        for _ in 0..<3000 {
+            let upright = Bool.random(using: &dice), width = upright ? 4000.0 : 6000, height = upright ? 6000.0 : 4000
+            let faces = (0..<Int.random(in: 1...6, using: &dice)).map { _ in
+                let size = Double.random(in: 0.02...0.3, using: &dice)
+                return UnitRect(x: .random(in: 0...(1 - size), using: &dice), y: .random(in: 0...(1 - size), using: &dice), width: size * height / width, height: size)
+            }
+            var a = Adjustments(); a.straighten = .random(in: -8...8, using: &dice)
+            if Bool.random(using: &dice) { a.mirror() }
+            let framed = faces.map { a.framed($0, width: width, height: height) }, heads = faces.map(PortraitCrop.head).map { a.framed($0, width: width, height: height) }
+            let aspect = [width / height, 0.8, 1, 9.0 / 16].randomElement(using: &dice)!
+            guard let rect = crop.rect(people: Array(framed.prefix(2)), heads: heads, width: width, height: height, aspect: aspect) else { continue }
+            used += 1
+            #expect(UnitRect.full.contains(rect) && heads.compactMap(\.visible).allSatisfy { !rect.cuts($0) })
+            #expect(framed.prefix(2).allSatisfy { $0.visible.map { rect.contains($0) } ?? true })
+            #expect(abs(rect.width * width / (rect.height * height) - aspect) < 0.01)
+        }
+        #expect(used > 300)
+    }
+
+    @Test func threeWidthsShowMoreAndMore() throws {
+        let face = UnitRect(x: 0.45, y: 0.2, width: 0.05, height: 0.09)
+        let rects = try PortraitCrop.allCases.map { try #require($0.rect(people: [face], heads: [PortraitCrop.head(of: face)], width: 6000, height: 4000, aspect: 1.5)) }
+        #expect(rects[0].height < rects[1].height && rects[1].height < rects[2].height)
+        // Somebody far away belongs to the scene.
+        #expect(PortraitCrop.close.rect(people: [UnitRect(x: 0.5, y: 0.5, width: 0.02, height: 0.03)], heads: [], width: 6000, height: 4000, aspect: 1.5) == nil)
+        #expect(PortraitCrop.close.rect(people: [], heads: [], width: 6000, height: 4000, aspect: 1.5) == nil)
+    }
+
+    /// The same place in the calculation and in the rendered picture.
+    @Test func framingMatchesTheRenderer() throws {
+        let mark = CIImage(color: .white).cropped(to: CGRect(x: 200, y: 260, width: 24, height: 24)).composited(over: CIImage(color: .black).cropped(to: CGRect(x: 0, y: 0, width: 600, height: 400)))
+        for turns in 0..<4 { for mirrored in [false, true] { for straighten in [-7.0, 0, 5] {
+            var a = Adjustments(); a.quarterTurns = turns; a.isMirrored = mirrored; a.straighten = straighten
+            let size = a.isOnItsSide ? (400.0, 600.0) : (600.0, 400.0)
+            let place = a.framed(UnitRect(x: 200.0 / 600, y: 1 - 284.0 / 400, width: 0.04, height: 0.06), width: size.0, height: size.1)
+            let result = Renderer.render(mark, a)
+            #expect(color(result.cropped(to: CGRect(x: place.midX * size.0 - 3, y: (1 - place.midY) * size.1 - 3, width: 6, height: 6))).min() > 0.9, "\(turns) \(mirrored) \(straighten)")
+        } } }
+    }
+}
+
+struct EditFinderTests {
+    /// Colored areas like in a photo, always the same.
+    private func scene(seed: UInt64) -> CIImage {
+        var state = seed
+        func random() -> Double { state = state &* 6364136223846793005 &+ 1442695040888963407; return Double(state >> 40) / Double(1 << 24) }
+        let context = CGContext(data: nil, width: 600, height: 400, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        for i in 0..<120 {
+            context.setFillColor(CGColor(srgbRed: random() * 0.9 + 0.05, green: random() * 0.9 + 0.05, blue: random() * 0.9 + 0.05, alpha: 1))
+            let size = i < 10 ? 300.0 : 40 + random() * 90
+            context.fill(CGRect(x: random() * 600 - 40, y: random() * 400 - 40, width: size, height: size))
+        }
+        return CIImage(cgImage: context.makeImage()!)
+    }
+
+    @Test(arguments: [UnitRect.full, UnitRect(x: 0.12, y: 0.05, width: 0.7, height: 0.7)]) func findsTheEditOfAFinishedPhoto(crop: UnitRect) throws {
+        let original = scene(seed: 3)
+        var a = Adjustments(); a.exposure = -0.4; a.temperature = 24; a.contrast = 30; a.saturation = -25; a.crop = crop
+        let match = try #require(EditFinder.find(original: original, finished: Renderer.cgImage(Renderer.render(original, a))!)), found = match.adjustments
+        #expect(abs(found.exposure + 0.4) <= 0.15 && abs(found.temperature - 24) <= 8 && found.saturation < -5)
+        // What counts is the look: applied to the original, it has to give the finished colors.
+        var shown = found; shown.crop = crop
+        let difference = color(Renderer.render(original, shown)) - color(Renderer.render(original, a))
+        #expect(match.error < 0.02 && max(difference.max(), -difference.min()) < 0.02)
+    }
+
+    @Test func otherPhotosAreNotMistaken() {
+        #expect(EditFinder.find(original: scene(seed: 3), finished: Renderer.cgImage(scene(seed: 8))!) == nil)
+    }
+}
+
 struct PartTests {
     @Test func takesOnlyTheChosenParts() {
         var look = Adjustments()
