@@ -97,7 +97,13 @@ import Testing
         let opened = try engine.open(photo, source: #require(snapshot.sources[photo.sourceID]), longEdge: 800)
         #expect(opened.developed.decoder.hasPrefix("Apple RAW"))
         #expect(abs(opened.developed.image.extent.width - 800) < 8)
-        #expect(opened.look?.isReliable == true)
+        let look = try #require(opened.look, "no look with \(opened.developed.decoder)")
+        let small = try #require(Renderer.cgImage(opened.developed.image))
+        let colors = [0.05, 0.3, 0.6, 0.95].map { y -> [UInt8] in
+            let data = small.dataProvider!.data! as Data, i = Int(y * Double(small.height)) * small.bytesPerRow + small.width / 2 * 4
+            return Array(data[i..<(i + 3)])
+        }
+        #expect(look.isReliable, "error \(look.error) with \(opened.developed.decoder), \(opened.developed.image.extent), colors \(colors)")
         #expect(try engine.store.snapshot().photos.first { $0.id == photo.id }?.rawDecoder == opened.developed.decoder)
         let histogram = try #require(Histogram(opened.render(.neutral, lut: nil)))
         #expect(histogram.clippedShadows < 0.5 && histogram.clippedHighlights < 0.5)
