@@ -57,16 +57,8 @@ public enum Retoucher {
         // Work on perceived brightness, so dark and light skin are treated alike.
         let source = image.cropped(to: area).applyingFilter("CILinearToSRGBToneCurve").clampedToExtent()
         let soft = source.applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: max(0.6, faceHeight * 0.004)])
-        let even = edgePreserving(soft, radius: max(2, faceHeight * 0.05), threshold: 0.055)
-        return Kernels.apply(Kernels.swap, [source, soft, even], like: source).cropped(to: area).applyingFilter("CISRGBToneCurveToLinear").cropped(to: area)
-    }
-
-    /// Guided filter: averages flat areas and keeps everything with more contrast than `threshold`.
-    private static func edgePreserving(_ image: CIImage, radius: Double, threshold: Double) -> CIImage {
-        func mean(_ image: CIImage) -> CIImage { image.applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: radius]) }
-        let average = mean(image)
-        let share = Kernels.apply(Kernels.contrast, [mean(Kernels.apply(Kernels.square, [image], like: image)), average, threshold * threshold], like: image)
-        return Kernels.apply(Kernels.mix, [average, image, mean(share)], like: image)
+        let average = soft.applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: max(2, faceHeight * 0.05)])
+        return Kernels.apply(Kernels.even, [source, soft, average, 0.05], like: source).cropped(to: area).applyingFilter("CISRGBToneCurveToLinear").cropped(to: area)
     }
 
     private static let opaque = ["inputAVector": CIVector(x: 0, y: 0, z: 0, w: 0), "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: 1)]
@@ -110,7 +102,7 @@ public enum Retoucher {
 
 /// Exact arithmetic on opaque pictures. The built-in blend filters also add up opacity and clamp values.
 private enum Kernels {
-    static let square = named("square"), contrast = named("contrast"), mix = named("mixed"), swap = named("swapped")
+static let even = named("evened"), swap = named("swapped")
 
     static func apply(_ kernel: CIColorKernel?, _ arguments: [Any], like image: CIImage) -> CIImage {
         kernel?.apply(extent: image.extent, arguments: arguments) ?? image
@@ -120,13 +112,12 @@ private enum Kernels {
     private static let all: [CIKernel] = (try? CIKernel.kernels(withMetalString: """
         #include <CoreImage/CoreImage.h>
         using namespace metal;
-        [[stitchable]] float4 square(coreimage::sample_t a) { return float4(a.rgb * a.rgb, 1); }
-        // Variance compared with the threshold: 0 in flat areas, close to 1 at edges.
-        [[stitchable]] float4 contrast(coreimage::sample_t squares, coreimage::sample_t mean, float threshold) {
-            float3 variance = max(squares.rgb - mean.rgb * mean.rgb, 0.0);
-            return float4(variance / (variance + threshold), 1);
+        // Moves the color towards the average of its surroundings. What differs clearly from them, such as a mole or an edge, stays.
+        [[stitchable]] float4 evened(coreimage::sample_t image, coreimage::sample_t soft, coreimage::sample_t average, float threshold) {
+            float3 difference = average.rgb - soft.rgb;
+            float strength = dot(difference, difference) / 3.0, limit = threshold * threshold;
+            return float4(image.rgb + difference * (limit / (strength + limit)), 1);
         }
-        [[stitchable]] float4 mixed(coreimage::sample_t a, coreimage::sample_t b, coreimage::sample_t share) { return float4(mix(a.rgb, b.rgb, share.rgb), 1); }
         // Keeps the detail of a picture and replaces what lies below it.
         [[stitchable]] float4 swapped(coreimage::sample_t image, coreimage::sample_t old, coreimage::sample_t fresh) { return float4(image.rgb - old.rgb + fresh.rgb, 1); }
         """)) ?? []

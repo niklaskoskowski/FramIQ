@@ -43,7 +43,7 @@ struct RetouchTests {
         func range(_ grid: PixelGrid) -> Double { let v = stride(from: 60, to: 200, by: 4).flatMap { y in stride(from: 60, to: 200, by: 4).map { patch(grid, $0, y) } }; return v.max()! - v.min()! }
         #expect(range(after) < range(before) * 0.5)
         #expect(abs(after.color(150, 150).g - after.color(151, 150).g) > 0.025)
-        #expect(after.color(300, 100).g < 0.32)
+        #expect(abs(after.color(300, 100).g - before.color(300, 100).g) < 0.03)
         #expect(abs(patch(after, 150, 150) - patch(before, 150, 150)) < 0.03)
         // Half the strength for this person changes less, zero nothing.
         let none = pixels(Retoucher.apply(to: CIImage(cgImage: picture), a, map: map(400), strengths: ["a": 0]))
