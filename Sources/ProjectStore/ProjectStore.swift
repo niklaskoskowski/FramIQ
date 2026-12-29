@@ -210,6 +210,15 @@ public final class ProjectStore: Sendable {
         migrator.registerMigration("6") { db in
             try db.alter(table: "photos") { t in t.add(column: "copyOf", .text).references("photos", onDelete: .cascade) }
         }
+        migrator.registerMigration("7") { db in
+            try db.alter(table: "shares") { t in t.add(column: "settings", .jsonText).notNull().defaults(to: "{}") }
+            try db.create(table: "galleryActivity") { t in
+                t.primaryKey("shareID", .text).references("shares", onDelete: .cascade)
+                t.column("visits", .integer).notNull()
+                t.column("lastVisit", .datetime)
+                t.column("downloaded", .jsonText).notNull()
+            }
+        }
         return migrator
     }
 
@@ -232,6 +241,7 @@ public final class ProjectStore: Sendable {
         public var captions: [String: Caption] = [:]
         public var shares: [Share] = []
         public var picks: [ClientPick] = []
+        public var activity: [String: GalleryActivity] = [:]
         public var undoLabel: String?
         public var redoLabel: String?
         public init() {}
@@ -266,6 +276,7 @@ public final class ProjectStore: Sendable {
             s.captions = Dictionary(uniqueKeysWithValues: try Caption.fetchAll(db).map { ($0.photoID, $0) })
             s.shares = try Share.order(Column("createdAt").desc).fetchAll(db)
             s.picks = try ClientPick.fetchAll(db)
+            s.activity = Dictionary(uniqueKeysWithValues: try GalleryActivity.fetchAll(db).map { ($0.shareID, $0) })
             s.undoLabel = try Self.undoable.fetchOne(db)?.label
             s.redoLabel = try Self.redoable.fetchOne(db)?.label
             return s
@@ -437,11 +448,36 @@ public final class ProjectStore: Sendable {
     // MARK: Client galleries
 
     public func add(_ share: Share) throws { try db.write { db in try share.insert(db) } }
+    public func update(_ share: Share) throws { try db.write { db in try share.update(db) } }
     /// Also deletes what the client chose.
     public func removeShare(_ id: String) throws { try db.write { db in _ = try Share.deleteOne(db, key: id) } }
     public func share(token: String) throws -> Share? { try db.read { db in try Share.filter(Column("token") == token).fetchOne(db) } }
     public func picks(shareID: String) throws -> [ClientPick] { try db.read { db in try ClientPick.filter(Column("shareID") == shareID).fetchAll(db) } }
     public func save(_ pick: ClientPick) throws { try db.write { db in try pick.save(db) } }
+
+    public func activity(shareID: String) throws -> GalleryActivity { try db.read { db in try GalleryActivity.fetchOne(db, key: shareID) } ?? GalleryActivity(shareID: shareID) }
+    public func save(_ activity: GalleryActivity) throws { try db.write { db in try activity.save(db) } }
+
+    public func addVisit(shareID: String) throws {
+        try db.write { db in
+            var activity = try GalleryActivity.fetchOne(db, key: shareID) ?? GalleryActivity(shareID: shareID)
+            activity.visits += 1; activity.lastVisit = .now
+            try activity.save(db)
+        }
+    }
+
+    /// Counts a download in one step, so parallel requests cannot get past the limit.
+    /// - Returns: `false` if the limit is reached.
+    public func addDownload(_ photoID: String, shareID: String, limit: Int?) throws -> Bool {
+        try db.write { db in
+            var activity = try GalleryActivity.fetchOne(db, key: shareID) ?? GalleryActivity(shareID: shareID)
+            if activity.downloaded.contains(photoID) { return true }
+            if let limit, activity.downloaded.count >= limit { return false }
+            activity.downloaded.append(photoID)
+            try activity.save(db)
+            return true
+        }
+    }
 
     // MARK: Project details
 

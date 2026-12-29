@@ -18,7 +18,19 @@ private final class FakeBackend: GalleryBackend, @unchecked Sendable {
     func share(token: String) -> Share? { shares.first { $0.token == token } }
     func picks(shareID: String) -> [ClientPick] { lock.withLock { chosen.filter { $0.shareID == shareID } } }
     func save(_ pick: ClientPick) { lock.withLock { chosen.removeAll { $0.photoID == pick.photoID && $0.shareID == pick.shareID }; chosen.append(pick) } }
-    func image(_ id: String, isLarge: Bool) -> Data? { Data([0xFF, 0xD8, 0xFF]) }
+    var log = GalleryActivity(shareID: "")
+    func image(_ id: String, isLarge: Bool, watermark: String) -> Data? { Data([0xFF, 0xD8, 0xFF] + Array(watermark.utf8)) }
+    func download(_ id: String, longEdge: Int?) -> Data? { Data("\(id) \(longEdge ?? 0)".utf8) }
+    func activity(shareID: String) -> GalleryActivity { lock.withLock { log } }
+    func addVisit(shareID: String) { lock.withLock { log.visits += 1 } }
+    func addDownload(_ id: String, shareID: String, limit: Int?) -> Bool {
+        lock.withLock {
+            if log.downloaded.contains(id) { return true }
+            if let limit, log.downloaded.count >= limit { return false }
+            log.downloaded.append(id)
+            return true
+        }
+    }
 }
 
 /// The security test from the plan: every wrong way in has to fail.
@@ -101,6 +113,67 @@ struct WebServerTests {
         }
         #expect(backend.chosen == [ClientPick(shareID: share.id, photoID: "p1", isLiked: true, comment: "Schön")])
         #expect(backend.items.allSatisfy { $0.verdict == .undecided })
+    }
+
+    @Test func guestsOnlyLook() async throws {
+        var share = share
+        share.settings.guestPIN = "654321"; share.settings.watermark = "Probe"
+        backend.shares = [share]
+        backend.chosen = [ClientPick(shareID: share.id, photoID: "p1", isLiked: true, comment: "Geheim")]
+        let path = "/g/\(share.token)", host = "mac.example.ts.net"
+        try await run { client in
+            let guest = try await client.signIn(path + "/api/login", #"{"pin":"654321"}"#, host: host)
+            let page = try await client.send(path + "/api/photos", host: host, cookie: guest)
+            #expect(page.status == 200 && page.text.contains("guest") && !page.text.contains("Geheim") && !page.text.contains("true"))
+            #expect(!page.text.contains("654321") && !page.text.contains("123456"))
+            #expect(try await client.send(path + "/api/photos/p1/large", host: host, cookie: guest).status == 200)
+            #expect(try await client.status(path + "/api/photos/p1", "POST", host: host, cookie: guest, body: #"{"isLiked":false,"comment":""}"#) == 403)
+            #expect(try await client.status(path + "/api/photos/p1/download", host: host, cookie: guest) == 403)
+        }
+        #expect(backend.chosen.count == 1 && backend.log.visits == 1)
+    }
+
+    @Test func downloadsNeedPermissionPINAndRoom() async throws {
+        let path = "/g/\(share.token)", host = "mac.example.ts.net"
+        backend.shares = [share]
+        try await run { client in
+            let cookie = try await client.signIn(path + "/api/login", #"{"pin":"123456"}"#, host: host)
+            #expect(try await client.status(path + "/api/photos/p1/download", host: host, cookie: cookie) == 403)
+        }
+        var share = share
+        share.settings.download = .web; share.settings.downloadPIN = "777777"; share.settings.downloadLimit = 1
+        backend.shares = [share]
+        try await run { client in
+            #expect(try await client.status(path + "/api/photos/p1/download", host: host) == 401)
+            #expect(try await client.status(path + "/api/unlock", "POST", host: host, body: #"{"pin":"777777"}"#) == 401)
+            let cookie = try await client.signIn(path + "/api/login", #"{"pin":"123456"}"#, host: host)
+            #expect(try await client.status(path + "/api/photos/p1/download", host: host, cookie: cookie) == 403)
+            for _ in 0..<4 {
+                let result = try await client.status(path + "/api/unlock", "POST", host: host, cookie: cookie, body: #"{"pin":"123456"}"#)
+                #expect(result == 401)
+            }
+            #expect(try await client.status(path + "/api/unlock", "POST", host: host, cookie: cookie, body: #"{"pin":"777777"}"#) == 204)
+            let first = try await client.send(path + "/api/photos/p1/download", host: host, cookie: cookie)
+            #expect(first.status == 200 && first.text == "p1 2048")
+            // The same photo again is free, another one is too much.
+            #expect(try await client.status(path + "/api/photos/p1/download", host: host, cookie: cookie) == 200)
+            #expect(try await client.status(path + "/api/photos/p2/download", host: host, cookie: cookie) == 409)
+            #expect(try await client.status(path + "/api/photos/p3/download", host: host, cookie: cookie) == 404)
+            // Another session has to enter the PIN again.
+            let other = try await client.signIn(path + "/api/login", #"{"pin":"123456"}"#, host: host)
+            #expect(try await client.status(path + "/api/photos/p1/download", host: host, cookie: other) == 403)
+        }
+    }
+
+    @Test func pageSpeaksTheChosenLanguage() async throws {
+        var share = share
+        share.settings.language = .english
+        backend.shares = [share]
+        let token = share.token
+        try await run { client async throws in
+            #expect(try await client.send("/g/\(token)").text.contains("<html lang=\"en\">"))
+            #expect(try await client.send("/g/\(Secret.token())").text.contains("<html lang=\"\">"))
+        }
     }
 
     @Test func wrongLinksFail() async throws {

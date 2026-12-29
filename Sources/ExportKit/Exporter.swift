@@ -136,15 +136,25 @@ public enum Exporter {
         return kept
     }
 
-    private static func watermarked(_ image: CIImage, _ text: String) -> CIImage {
+    /// - Parameter isLarge: across the middle, where it cannot be cropped away.
+    public static func watermarked(_ image: CIImage, _ text: String, isLarge: Bool = false) -> CIImage {
         let edge = min(image.extent.width, image.extent.height)
         let filter = CIFilter.attributedTextImageGenerator()
         filter.text = NSAttributedString(string: text, attributes: [
-            NSAttributedString.Key(kCTFontAttributeName as String): CTFontCreateUIFontForLanguage(.system, edge * 0.03, nil) as Any,
-            NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(gray: 1, alpha: 0.7),
+            NSAttributedString.Key(kCTFontAttributeName as String): CTFontCreateUIFontForLanguage(.system, edge * (isLarge ? 0.09 : 0.03), nil) as Any,
+            NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(gray: 1, alpha: isLarge ? 0.38 : 0.7),
         ])
         filter.scaleFactor = 1
-        guard let label = filter.outputImage else { return image }
+        guard let label = filter.outputImage, !label.extent.isEmpty else { return image }
+        if isLarge {
+            // Long texts still fit.
+            let scale = min(1, image.extent.width * 0.85 / label.extent.width), center = CGPoint(x: image.extent.midX, y: image.extent.midY)
+            let placed = label.transformed(by: CGAffineTransform(translationX: center.x, y: center.y).scaledBy(x: scale, y: scale).translatedBy(x: -label.extent.midX, y: -label.extent.midY))
+            // A dark edge keeps it visible on white.
+            let shade = placed.applyingFilter("CIColorMatrix", parameters: ["inputRVector": CIVector(x: 0, y: 0, z: 0), "inputGVector": CIVector(x: 0, y: 0, z: 0), "inputBVector": CIVector(x: 0, y: 0, z: 0)])
+                .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: edge * 0.004])
+            return placed.composited(over: shade).composited(over: image).cropped(to: image.extent)
+        }
         let margin = edge * 0.03
         return label.transformed(by: CGAffineTransform(translationX: image.extent.maxX - label.extent.width - margin, y: image.extent.minY + margin))
             .composited(over: image).cropped(to: image.extent)

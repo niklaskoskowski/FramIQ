@@ -465,13 +465,25 @@ import Testing
         #expect(changes.count == 2 && snapshot.picks.count == 1 && snapshot.decisions[ids[0]] == nil)
         #expect(snapshot.decisions[ids[1]]?.verdict == .reject && snapshot.decisions[ids[1]]?.byUser == true && snapshot.undoLabel == "Auswahl im Browser")
 
-        let data = try #require(try await gallery.image(ids[0], isLarge: false)), source = try #require(CGImageSourceCreateWithData(data as CFData, nil))
+        let data = try #require(try await gallery.image(ids[0], isLarge: false, watermark: "")), source = try #require(CGImageSourceCreateWithData(data as CFData, nil))
         let properties = try #require(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
         #expect(max(properties[kCGImagePropertyPixelWidth] as? Int ?? 0, properties[kCGImagePropertyPixelHeight] as? Int ?? 0) == 480)
         #expect(properties[kCGImagePropertyGPSDictionary] == nil && (properties[kCGImagePropertyTIFFDictionary] as? [CFString: Any])?[kCGImagePropertyTIFFModel] == nil)
 
+        #expect(try await gallery.image(ids[0], isLarge: false, watermark: "Probe") != data)
+
+        // Downloads come from the original, in the wanted size and without metadata.
+        let full = try #require(try await gallery.download(ids[0], longEdge: nil)), web = try #require(try await gallery.download(ids[0], longEdge: 300)), photo = try #require(snapshot.photos.first { $0.id == ids[0] })
+        func edge(_ data: Data) throws -> Int { let image = try #require(CIImage(data: data)); return Int(max(image.extent.width, image.extent.height)) }
+        #expect(try edge(full) == max(photo.width, photo.height) && edge(web) == 300)
+        let kept = try #require(CGImageSourceCreateWithData(full as CFData, nil).flatMap { CGImageSourceCopyPropertiesAtIndex($0, 0, nil) } as? [CFString: Any])
+        #expect(kept[kCGImagePropertyGPSDictionary] == nil && (kept[kCGImagePropertyTIFFDictionary] as? [CFString: Any])?[kCGImagePropertyTIFFModel] == nil)
+
+        try gallery.addVisit(shareID: share.id)
+        #expect(try gallery.addDownload("a", shareID: share.id, limit: 1) && gallery.addDownload("a", shareID: share.id, limit: 1) && !gallery.addDownload("b", shareID: share.id, limit: 1))
+        #expect(try engine.store.snapshot().activity[share.id].map { $0.visits == 1 && $0.downloaded == ["a"] && $0.lastVisit != nil } == true)
         try engine.store.removeShare(share.id)
-        #expect(try engine.store.snapshot().picks.isEmpty)
+        #expect(try engine.store.snapshot().picks.isEmpty && engine.store.snapshot().activity.isEmpty)
     }
 
     @Test func offlineGalleryComesBack() async throws {
@@ -488,6 +500,16 @@ import Testing
         #expect(try engine.store.snapshot().picks == [ClientPick(shareID: share.id, photoID: ids[1], isLiked: true, comment: "Ja")])
         try Data(#"{"gallery":"andere","picks":[]}"#.utf8).write(to: answer)
         #expect(throws: OfflineGalleryError.unknownGallery) { try engine.importPicks(from: answer) }
+
+        // Look and albums arrive, access rules that a folder cannot keep do not.
+        var settings = GallerySettings()
+        settings.albums = [.init(title: "Feier", photoIDs: [ids[1]])]
+        (settings.accent, settings.logo, settings.language, settings.download, settings.guestPIN, settings.downloadPIN) = ("ff0000", Data([1]), .english, .web, "111111", "222222")
+        let second = folder.appending(path: "Second"), own = try await engine.writeOfflineGallery(title: "A/B", photoIDs: ids, settings: settings, to: second)
+        let page2 = try String(contentsOf: second.appending(path: "photos.js"), encoding: .utf8)
+        #expect(page2.contains("Feier") && page2.contains("ff0000") && page2.contains("A-B-002.jpg") && !page2.contains("111111") && !page2.contains("222222"))
+        for file in ["Gallery.html", "logo.png", "Fotos/A-B-001.jpg", "Fotos/A-B-002.jpg"] { #expect(FileManager.default.fileExists(atPath: second.appending(path: file).path), "\(file)") }
+        #expect(own.settings.guestPIN == nil && own.settings.albums == settings.albums)
     }
 
     @Test func captionsStateOnlyFactsAndKeepOwnTexts() async throws {

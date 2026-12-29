@@ -45,18 +45,26 @@ extension AppModel {
 
     func stopSharing() { if sharing.isOn { share(isOn: false, allowsNetwork: false) } }
 
-    func addGallery(title: String, photoIDs: [String], days: Int) {
-        let share = Share(token: Secret.token(), pin: Secret.pin(), title: title, photoIDs: photoIDs, expiresAt: .now.addingTimeInterval(Double(days) * 86400))
+    func addGallery(title: String, photoIDs: [String], days: Int, settings: GallerySettings) {
+        let share = Share(token: Secret.token(), pin: Secret.pin(besides: [settings.guestPIN]), title: title, photoIDs: photoIDs, expiresAt: .now.addingTimeInterval(Double(days) * 86400), settings: settings)
         attempt("Die Galerie konnte nicht erstellt werden.") { try engine?.store.add(share) }
         refresh()
         if !sharing.isOn { self.share(isOn: true, allowsNetwork: false) }
     }
 
+    func update(_ share: Share) {
+        attempt("Die Galerie konnte nicht geändert werden.") { try engine?.store.update(share) }
+        refresh()
+    }
+
     func link(_ share: Share) -> String { (publicHost.map { "https://\($0)" } ?? "http://localhost:\(GalleryServer.Configuration().port)") + "/g/\(share.token)" }
 
-    func copyInvitation(_ share: Share) {
+    func copyInvitation(_ share: Share, for role: GalleryRole = .client) {
+        let isEnglish = share.settings.language == .english
+        var lines = [share.title, link(share), "PIN: \(role == .guest ? share.settings.guestPIN ?? "" : share.pin)"]
+        if share.mayDownload(role), let pin = share.settings.downloadPIN { lines.append("\(isEnglish ? "Download PIN" : "PIN für Downloads"): \(pin)") }
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString("\(share.title)\n\(link(share))\nPIN: \(share.pin)", forType: .string)
+        NSPasteboard.general.setString(lines.joined(separator: "\n"), forType: .string)
     }
 
     func removeGallery(_ share: Share) {
@@ -67,14 +75,14 @@ extension AppModel {
         })
     }
 
-    func writeOfflineGallery(title: String, photoIDs: [String]) {
+    func writeOfflineGallery(title: String, photoIDs: [String], settings: GallerySettings) {
         guard let parent = chooseTarget("Hier sichern") else { return }
         let name = "Galerie " + title.replacing("/", with: "-").replacing(":", with: "-")
         var folder = parent.appending(path: name), number = 2
         while FileManager.default.fileExists(atPath: folder.path) { folder = parent.appending(path: "\(name) \(number)"); number += 1 }
         run("Galerie wird gesichert", total: photoIDs.count) { [folder] engine in
             let report = self.report()
-            _ = try await engine.writeOfflineGallery(title: title, photoIDs: photoIDs, to: folder) { report($0, photoIDs.count) }
+            _ = try await engine.writeOfflineGallery(title: title, photoIDs: photoIDs, settings: settings, to: folder) { report($0, photoIDs.count) }
             NSWorkspace.shared.activateFileViewerSelecting([folder])
         }
     }
@@ -93,12 +101,8 @@ extension AppModel {
 }
 
 struct SharingView: View {
-    private enum Source { case kept, selection }
     @Environment(AppModel.self) private var model
-    @AppStorage("publicHost") private var publicHost = ""
-    @State private var title = ""
-    @State private var source = Source.kept
-    @State private var days = 14
+    @State private var isCreating = false
 
     var body: some View {
         Form {
@@ -117,48 +121,20 @@ struct SharingView: View {
                     }
                 }
             }
-            Section("Neue Kundengalerie") {
-                TextField("Titel", text: $title, prompt: Text("Sommerfest"))
-                Picker("Fotos", selection: $source) {
-                    Text("Behaltene (\(model.kept.count))").tag(Source.kept)
-                    if let selection = model.selection, !selection.isEmpty { Text("In der Galerie ausgewählte (\(selection.count))").tag(Source.selection) }
-                }
-                Picker("Link gültig", selection: $days) { ForEach([7, 14, 30, 90], id: \.self) { Text("\($0) Tage").tag($0) } }
-                TextField("Öffentliche Adresse", text: $publicHost, prompt: Text("mein-mac.example.ts.net"))
-                    .help("Damit Kunden den Link öffnen können, braucht dieser Mac eine HTTPS-Adresse, zum Beispiel über Tailscale Funnel auf Port 8787. Ohne Adresse funktioniert die Galerie als Ordner.")
-                    .onSubmit { if model.sharing.isOn { model.share(isOn: true, allowsNetwork: model.sharing.allowsNetwork) } }
+            Section {
+                ForEach(model.data.shares) { GalleryRow(share: $0) }
                 HStack {
+                    if model.data.shares.contains(where: \.isOffline) { Button("Auswahl einlesen …") { model.importPicks() } }
+                    if !model.clientChoice.isEmpty { Button("Gewählte Fotos zeigen") { model.showClientChoice() } }
                     Spacer()
-                    Button("Als Ordner sichern …") { model.writeOfflineGallery(title: name, photoIDs: photoIDs) }
-                        .disabled(photoIDs.isEmpty || model.isBlocked)
-                        .help("Eine Galerie zum Verschicken, die ohne Internet funktioniert")
-                    Button("Link erstellen") { model.addGallery(title: name, photoIDs: photoIDs, days: days); title = "" }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(photoIDs.isEmpty || model.publicHost == nil)
-                        .help(model.publicHost == nil ? "Trage zuerst eine öffentliche Adresse ein." : "Der Kunde braucht den Link und die PIN.")
+                    Button("Neue Kundengalerie …") { isCreating = true }.buttonStyle(.borderedProminent)
+                        .disabled(model.kept.isEmpty && model.selection?.isEmpty ?? true)
+                        .help(model.kept.isEmpty ? "Behalte zuerst Fotos in der Auswahl." : "")
                 }
-            }
-            if !model.data.shares.isEmpty {
-                Section {
-                    ForEach(model.data.shares) { GalleryRow(share: $0) }
-                } header: {
-                    HStack {
-                        Text("Kundengalerien")
-                        Spacer()
-                        if model.data.shares.contains(where: \.isOffline) { Button("Auswahl einlesen …") { model.importPicks() } }
-                        if !model.clientChoice.isEmpty { Button("Gewählte Fotos zeigen") { model.showClientChoice() } }
-                    }
-                }
-            }
+            } header: { Text("Kundengalerien") }
         }
         .formStyle(.grouped)
-        .onChange(of: model.selection) { if model.selection?.isEmpty ?? true { source = .kept } }
-    }
-
-    private var name: String { title.trimmingCharacters(in: .whitespaces).isEmpty ? model.engine?.store.url.deletingPathExtension().lastPathComponent ?? "Fotos" : title }
-    private var photoIDs: [String] {
-        guard source == .selection, let selection = model.selection else { return model.kept }
-        return model.data.photos.map(\.id).filter(selection.contains)
+        .sheet(isPresented: $isCreating) { GallerySheet() }
     }
 
     private static func qrCode(_ text: String) -> CGImage? {
@@ -170,23 +146,39 @@ struct SharingView: View {
 
 private struct GalleryRow: View {
     @Environment(AppModel.self) private var model
+    @State private var isEditing = false
     let share: Share
 
     var body: some View {
-        let picks = model.data.picks.filter { $0.shareID == share.id && $0.isLiked }.count
+        let picks = model.data.picks.filter { $0.shareID == share.id && $0.isLiked }.count, activity = model.data.activity[share.id]
         LabeledContent {
             if !share.isOffline {
-                Button("Link und PIN kopieren") { model.copyInvitation(share) }.disabled(share.isExpired)
+                if share.settings.guestPIN == nil { Button("Link und PIN kopieren") { model.copyInvitation(share) }.disabled(share.isExpired) } else {
+                    Menu("Link und PIN kopieren") {
+                        Button("Für den Kunden") { model.copyInvitation(share) }
+                        Button("Für Gäste") { model.copyInvitation(share, for: .guest) }
+                    }
+                    .fixedSize().disabled(share.isExpired)
+                }
+                Button("Ändern …") { isEditing = true }
             }
             Button("Galerie löschen …", systemImage: "trash") { model.removeGallery(share) }.labelStyle(.iconOnly).help("Galerie löschen")
         } label: {
             Text(share.title)
-            Text("\(picks) von \(share.photoIDs.count) Fotos gewählt")
+            VStack(alignment: .leading, spacing: 2) {
+                let downloads = activity?.downloaded.count ?? 0
+                Text("\(picks) von \(share.photoIDs.count) Fotos gewählt" + (downloads > 0 ? ", \(downloads) heruntergeladen" : ""))
+                if let activity, let last = activity.lastVisit {
+                    Text("\(activity.visits == 1 ? "1 Besuch" : "\(activity.visits) Besuche"), zuletzt \(last.formatted(date: .abbreviated, time: .shortened))")
+                }
+                if !share.isOffline, !share.isExpired, model.sharing.isOn { Text("Gültig bis \(share.expiresAt.formatted(date: .abbreviated, time: .omitted))") }
+            }
+            .font(.callout).foregroundStyle(.secondary)
             if !share.isOffline {
                 if share.isExpired { Label("Abgelaufen", systemImage: "exclamationmark.triangle") }
-                else if !model.sharing.isOn { Label("Nicht erreichbar, solange der Zugriff über den Browser aus ist", systemImage: "exclamationmark.triangle") }
-                else { Text("Gültig bis \(share.expiresAt.formatted(date: .abbreviated, time: .omitted))") }
+                else if !model.sharing.isOn { Label("Nicht erreichbar, weil „Projekt im Browser zeigen“ aus ist", systemImage: "exclamationmark.triangle") }
             }
         }
+        .sheet(isPresented: $isEditing) { GallerySheet(existing: share) }
     }
 }

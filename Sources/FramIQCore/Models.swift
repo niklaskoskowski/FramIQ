@@ -249,11 +249,15 @@ public struct Share: Codable, Sendable, Hashable, Identifiable {
     public var expiresAt: Date
     /// Handed over as a folder instead of a link. Never reachable through the server.
     public var isOffline: Bool
-    public init(id: String = UUID().uuidString, token: String, pin: String, title: String, photoIDs: [String], createdAt: Date = .now, expiresAt: Date, isOffline: Bool = false) {
+    public var settings: GallerySettings
+    public init(id: String = UUID().uuidString, token: String, pin: String, title: String, photoIDs: [String], createdAt: Date = .now, expiresAt: Date, isOffline: Bool = false,
+                settings: GallerySettings = GallerySettings()) {
+        self.settings = settings
         self.id = id; self.token = token; self.pin = pin; self.title = title; self.photoIDs = photoIDs
         self.createdAt = createdAt; self.expiresAt = expiresAt; self.isOffline = isOffline
     }
     public var isExpired: Bool { expiresAt <= .now }
+    public func mayDownload(_ role: GalleryRole) -> Bool { settings.download != .off && (role == .client || settings.guestsMayDownload) }
 }
 
 /// What a client chose. Kept apart from the photographer's own decisions and stars.

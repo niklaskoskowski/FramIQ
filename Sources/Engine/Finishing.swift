@@ -152,22 +152,39 @@ extension ProjectEngine {
     // MARK: Finished pictures
 
     /// A reduced JPEG with all edits and without any metadata, for browsers and offline galleries.
-    public func finishedJPEG(_ photoID: String, longEdge: Int, snapshot given: ProjectStore.Snapshot? = nil) async throws -> Data? {
+    public func finishedJPEG(_ photoID: String, longEdge: Int, watermark: String = "", snapshot given: ProjectStore.Snapshot? = nil) async throws -> Data? {
         let snapshot = try given ?? store.snapshot(), a = snapshot.edits[photoID]?.adjustments ?? .neutral
         let strengths = Self.strengths(snapshot.faces[photoID] ?? [], people: snapshot.people)
-        let key = "\(photoID)-\(longEdge)-\(a.hashValue)-\(strengths.hashValue)"
+        let key = "\(photoID)-\(longEdge)-\(a.hashValue)-\(strengths.hashValue)-\(watermark)"
         if let known = finished.data(for: key) { return known }
         guard var image = try await finished(photoID, a, longEdge: longEdge, snapshot) else { return nil }
         let scale = Double(longEdge) / max(image.extent.width, image.extent.height)
         if scale < 1 { image = image.applyingFilter("CILanczosScaleTransform", parameters: [kCIInputScaleKey: scale]) }
-        image = image.cropped(to: image.extent.insetBy(dx: 0.01, dy: 0.01).integral)
-        guard let pixels = Renderer.cgImage(image, space: CGColorSpace(name: CGColorSpace.sRGB)!) else { return nil }
+        guard let data = Self.jpeg(watermark.isEmpty ? image : Exporter.watermarked(image, watermark, isLarge: true), quality: 0.82) else { return nil }
+        finished.keep(data, for: key)
+        return data
+    }
+
+    /// The finished photo for a client to keep, from the original file and without any metadata.
+    /// - Parameter longEdge: `nil` for the full size.
+    public func deliverable(_ photoID: String, longEdge: Int?) async throws -> Data? {
+        let snapshot = try store.snapshot(), a = snapshot.edits[photoID]?.adjustments ?? .neutral
+        guard let photo = snapshot.photos.first(where: { $0.id == photoID }), let source = snapshot.sources[photo.sourceID] else { return nil }
+        let lut = try a.lutID.flatMap { id in snapshot.luts.first { $0.id == id } }.map { PreparedLUT(try cube(for: $0), input: $0.input) }
+        let aids = try await aids(for: photoID, a, snapshot)
+        var image = try open(photo, source: source, flat: lut.map { $0.input != .rec709 } ?? false).render(a, lut: lut, aids: aids)
+        let scale = longEdge.map { Double($0) / max(image.extent.width, image.extent.height) } ?? 1
+        if scale < 1 { image = image.applyingFilter("CILanczosScaleTransform", parameters: [kCIInputScaleKey: scale]) }
+        return Self.jpeg(image, quality: 0.92)
+    }
+
+    /// sRGB, because browsers and phones of clients handle nothing else reliably.
+    private static func jpeg(_ image: CIImage, quality: Double) -> Data? {
+        guard let pixels = Renderer.cgImage(image.cropped(to: image.extent.insetBy(dx: 0.01, dy: 0.01).integral), space: CGColorSpace(name: CGColorSpace.sRGB)!) else { return nil }
         let data = NSMutableData()
         guard let target = CGImageDestinationCreateWithData(data, "public.jpeg" as CFString, 1, nil) else { return nil }
-        CGImageDestinationAddImage(target, pixels, [kCGImageDestinationLossyCompressionQuality: 0.82] as CFDictionary)
-        guard CGImageDestinationFinalize(target) else { return nil }
-        finished.keep(data as Data, for: key)
-        return data as Data
+        CGImageDestinationAddImage(target, pixels, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
+        return CGImageDestinationFinalize(target) ? data as Data : nil
     }
 
     private func finished(_ photoID: String, _ a: Adjustments, longEdge: Int, _ snapshot: ProjectStore.Snapshot) async throws -> CIImage? {
@@ -181,7 +198,7 @@ extension ProjectEngine {
         }
         let isSmall = longEdge <= PreviewStore.Size.thumbnail.rawValue && a.crop == .full
         guard let preview = previews.load(photoID, isSmall ? .thumbnail : .preview) else { return nil }
-        return Renderer.render(aids.retouched(CIImage(cgImage: preview), a), a, lut: lut, mask: aids.mask)
+        return Renderer.render(aids.retouched(CIImage(cgImage: preview), a), a, lut: lut, mask: aids.mask, backdrop: aids.backdrop)
     }
 
     /// Small picture of a photo as it looks after editing, for grids and lists.

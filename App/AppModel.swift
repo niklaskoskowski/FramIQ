@@ -44,6 +44,7 @@ final class AppModel {
     /// What was recognized in the groups of the grouping by moments.
     private(set) var moments: [PhotoGroup.ID: Moment] = [:]
     @ObservationIgnored private var momentGroups: [PhotoGroup] = []
+    @ObservationIgnored private(set) var momentSections: [MomentSection] = []
     /// Flaws of photos without a better alternative.
     private(set) var warnings: [String: PhotoWarning] = [:]
     /// Where the subject is in photos without faces, `.some(nil)` if there is none.
@@ -119,7 +120,7 @@ final class AppModel {
         resumesAnalysis = false
         engine = nil
         data = .init(); photos = [:]; groups = []; summaries = []; visible = []
-        moments = [:]; momentGroups = []; warnings = [:]; subjects = [:]
+        moments = [:]; momentGroups = []; momentSections = []; warnings = [:]; subjects = [:]
         groupID = nil; photoID = nil; personID = nil
         search = ""; searchTokens = []; matchesAnyPerson = false
         mode = .gallery
@@ -506,6 +507,7 @@ final class AppModel {
     private func updateMoments() {
         let sections = Moments.sections(photos: data.photos, contents: data.contents)
         let named = sections.contains { $0.moment != nil }
+        momentSections = sections
         // The first photo names the group, so the selection survives a refresh.
         momentGroups = named ? sections.map { PhotoGroup(id: "moment " + $0.photoIDs[0], kind: .scene, photoIDs: $0.photoIDs) } : []
         moments = Dictionary(uniqueKeysWithValues: zip(momentGroups, sections).compactMap { group, section in section.moment.map { (group.id, $0) } })

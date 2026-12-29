@@ -9,7 +9,13 @@ public protocol GalleryBackend: Sendable {
     func picks(shareID: String) throws -> [ClientPick]
     func save(_ pick: ClientPick) throws
     /// A finished, reduced JPEG without metadata.
-    func image(_ photoID: String, isLarge: Bool) async throws -> Data?
+    func image(_ photoID: String, isLarge: Bool, watermark: String) async throws -> Data?
+    /// A finished JPEG to keep, without metadata.
+    func download(_ photoID: String, longEdge: Int?) async throws -> Data?
+    func activity(shareID: String) throws -> GalleryActivity
+    func addVisit(shareID: String) throws
+    /// `false` if the limit is reached.
+    func addDownload(_ photoID: String, shareID: String, limit: Int?) throws -> Bool
 }
 
 /// Deliberately without file names, paths, people and captions.
@@ -30,6 +36,8 @@ public enum Secret {
     /// `SystemRandomNumberGenerator` is cryptographically secure on Apple platforms.
     public static func code(_ length: Int = 8) -> String { String((0..<length).map { _ in letters.randomElement()! }) }
     public static func pin() -> String { String(format: "%06d", Int.random(in: 0..<1_000_000)) }
+    /// A PIN that is not used yet, because the PIN decides who someone is.
+    public static func pin(besides used: [String?]) -> String { while true { let new = pin(); if !used.contains(new) { return new } } }
     /// 160 bits, impossible to guess.
     public static func token() -> String { (0..<20).map { _ in String(format: "%02x", UInt8.random(in: .min ... .max)) }.joined() }
 

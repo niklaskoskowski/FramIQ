@@ -1,10 +1,10 @@
 <!doctype html>
-<html lang="de">
+<html lang="">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex">
-<title>Fotoauswahl</title>
+<title>FramIQ</title>
 <link rel="stylesheet" href="/static/gallery.css">
 <script src="/static/client.js" defer></script>
 </head>
@@ -13,33 +13,43 @@
   <form>
     <label for="pin">PIN</label>
     <input id="pin" inputmode="numeric" autocomplete="off" maxlength="6" required>
-    <button class="primary">Fotos ansehen</button>
+    <button class="primary" data-text="open"></button>
     <p class="error" role="alert"></p>
   </form>
 </main>
 <p id="problem" class="empty" role="alert" hidden></p>
 <main id="app" hidden>
+  <section id="cover" class="cover" hidden><img alt=""></section>
   <header>
+    <img id="logo" alt="" hidden>
     <h1></h1>
-    <select id="filter" aria-label="Filter">
-      <option value="all">Alle Fotos</option>
-      <option value="liked">Meine Auswahl</option>
-    </select>
-    <button id="save" class="primary" hidden>Auswahl sichern</button>
+    <select id="filter" data-label="filter"></select>
+    <button id="download" hidden data-text="download"></button>
+    <button id="save" class="primary" hidden data-text="save"></button>
   </header>
-  <div id="grid" class="grid"></div>
-  <p id="empty" class="empty" hidden>Noch nichts ausgewählt</p>
+  <div id="grid"></div>
+  <p id="empty" class="empty" hidden data-text="empty"></p>
 </main>
-<section id="viewer" class="viewer" hidden aria-label="Foto">
+<section id="viewer" class="viewer" hidden data-label="photo">
   <div class="top">
-    <button id="close" aria-label="Schließen"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+    <button id="close" data-label="close"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
     <span id="position"></span>
+    <button id="keep" data-label="downloadOne" hidden><svg viewBox="0 0 24 24"><path d="M12 4v11m-5-4l5 5 5-5M5 20h14"/></svg></button>
   </div>
   <div class="stage"><img id="photo" alt=""></div>
   <div class="bar">
-    <textarea id="comment" maxlength="500" rows="1" placeholder="Kommentar" aria-label="Kommentar"></textarea>
-    <button class="like" aria-label="Auswählen"><svg viewBox="0 0 24 24"><path d="M12 20S4 15 4 9.2A4.2 4.2 0 0 1 12 7a4.2 4.2 0 0 1 8 2.2C20 15 12 20 12 20z"/></svg></button>
+    <textarea id="comment" maxlength="500" rows="1" data-placeholder="comment"></textarea>
+    <button class="like" data-label="like"><svg viewBox="0 0 24 24"><path d="M12 20S4 15 4 9.2A4.2 4.2 0 0 1 12 7a4.2 4.2 0 0 1 8 2.2C20 15 12 20 12 20z"/></svg></button>
   </div>
 </section>
+<dialog id="unlock">
+  <form>
+    <label for="code" data-text="downloadPIN"></label>
+    <input id="code" inputmode="numeric" autocomplete="off" maxlength="6" required>
+    <button class="primary" data-text="download"></button>
+    <button type="button" id="cancel" data-text="cancel"></button>
+    <p class="error" role="alert"></p>
+  </form>
+</dialog>
 </body>
 </html>

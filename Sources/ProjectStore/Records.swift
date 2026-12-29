@@ -15,6 +15,7 @@ extension Person: FetchableRecord, PersistableRecord { public static let databas
 extension PhotoContent: FetchableRecord, PersistableRecord { public static let databaseTableName = "contents" }
 extension Caption: FetchableRecord, PersistableRecord { public static let databaseTableName = "captions" }
 extension Share: FetchableRecord, PersistableRecord { public static let databaseTableName = "shares" }
+extension GalleryActivity: FetchableRecord, PersistableRecord { public static let databaseTableName = "galleryActivity" }
 extension ClientPick: FetchableRecord, PersistableRecord { public static let databaseTableName = "clientPicks" }
 extension ProjectInfo: FetchableRecord, PersistableRecord { public static let databaseTableName = "project" }
 
