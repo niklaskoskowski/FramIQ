@@ -13,10 +13,11 @@ public enum Renderer {
         return CIContext(mtlDevice: device, options: options)
     }()
 
-    /// Order: RAW → noise and sharpness → framing → exposure and white balance → camera look → sliders → LUT → subject and background → painted areas → vignette and grain.
+    /// Order: RAW → noise and sharpness → framing → exposure and white balance → camera look → sliders → LUT → subject and background → sky → painted areas → vignette and grain.
     /// - Parameter mask: white where the subject is, any size.
+    /// - Parameter sky: white where the sky is, any size.
     /// - Parameter backdrop: picture for behind the subject, any size.
-    public static func render(_ base: CIImage, _ a: Adjustments, look: CameraLook? = nil, lut: PreparedLUT? = nil, mask: CIImage? = nil, backdrop: CIImage? = nil, applyCrop: Bool = true) -> CIImage {
+    public static func render(_ base: CIImage, _ a: Adjustments, look: CameraLook? = nil, lut: PreparedLUT? = nil, mask: CIImage? = nil, sky: CIImage? = nil, backdrop: CIImage? = nil, applyCrop: Bool = true) -> CIImage {
         var image = frame(Detail.apply(to: base, sharpening: a.sharpening, noiseReduction: a.noiseReduction), a, applyCrop: applyCrop)
         let extent = image.extent
         image = exposed(image, a)
@@ -28,15 +29,22 @@ public enum Renderer {
             let new = a.backdrop.map { self.backdrop($0, picture: backdrop, for: base.extent.size, a, applyCrop: applyCrop) }
             image = separated(image, a, mask: frame(fitted, a, applyCrop: applyCrop), backdrop: new, unit: max(base.extent.width, base.extent.height), extent: extent)
         }
-        for brush in a.brushes where brush.hasEffect {
-            guard let mask = Self.mask(of: brush, for: base, a, applyCrop: applyCrop) else { continue }
+        func change(where mask: CIImage, _ exposure: Double, _ contrast: Double, _ temperature: Double, _ saturation: Double) {
             var own = Adjustments()
-            (own.exposure, own.temperature, own.contrast, own.saturation) = (brush.exposure, brush.temperature, brush.contrast, brush.saturation)
+            (own.exposure, own.temperature, own.contrast, own.saturation) = (exposure, temperature, contrast, saturation)
             let blend = CIFilter.blendWithMask()
             blend.inputImage = toned(exposed(image, own), own)
             blend.backgroundImage = image
             blend.maskImage = mask
             image = blend.outputImage ?? image
+        }
+        if a.needsSky, let sky, !sky.extent.isEmpty {
+            let fitted = sky.transformed(by: CGAffineTransform(scaleX: base.extent.width / sky.extent.width, y: base.extent.height / sky.extent.height))
+            change(where: frame(fitted, a, applyCrop: applyCrop), a.skyExposure, a.skyContrast, a.skyTemperature, a.skySaturation)
+        }
+        for brush in a.brushes where brush.hasEffect {
+            guard let mask = Self.mask(of: brush, for: base, a, applyCrop: applyCrop) else { continue }
+            change(where: mask, brush.exposure, brush.contrast, brush.temperature, brush.saturation)
         }
         if a.vignette != 0 {
             let vignette = CIFilter.vignetteEffect()

@@ -170,6 +170,11 @@ public struct Adjustments: Codable, Sendable, Hashable {
     public var backgroundExposure = 0.0
     public var backgroundSaturation = 0.0
     public var backgroundBlur = 0.0
+    /// Only the sky. Exposure in stops.
+    public var skyExposure = 0.0
+    public var skyContrast = 0.0
+    public var skyTemperature = 0.0
+    public var skySaturation = 0.0
     /// Retouching, 0…100.
     public var skinSmoothing = 0.0
     public var eyeBrightness = 0.0
@@ -188,6 +193,9 @@ public struct Adjustments: Codable, Sendable, Hashable {
     public var isNeutral: Bool { self == .neutral }
     /// Whether the subject has to be separated from the background.
     public var needsMask: Bool { subjectExposure != 0 || backgroundExposure != 0 || backgroundSaturation != 0 || backgroundBlur != 0 || backdrop != nil }
+
+    /// Whether the sky has to be found. A new background has none of it.
+    public var needsSky: Bool { backdrop == nil && (skyExposure != 0 || skyContrast != 0 || skyTemperature != 0 || skySaturation != 0) }
 
     /// Only has an effect with a new background.
     public var backdropShadow: Double { get { backdrop?.shadow ?? Backdrop().shadow } set { backdrop?.shadow = newValue } }
@@ -222,7 +230,7 @@ public struct Adjustments: Codable, Sendable, Hashable {
             case .detail: take(\.sharpening, \.noiseReduction)
             case .look: take(\.useCameraLook, \.lutID, \.lutStrength)
             case .effects: take(\.grain, \.vignette)
-            case .subject: take(\.subjectExposure, \.backgroundExposure, \.backgroundSaturation, \.backgroundBlur, \.backdrop)
+            case .subject: take(\.subjectExposure, \.backgroundExposure, \.backgroundSaturation, \.backgroundBlur, \.backdrop, \.skyExposure, \.skyContrast, \.skyTemperature, \.skySaturation)
             case .retouch: take(\.skinSmoothing, \.eyeBrightness, \.teethWhitening, \.retouch)
             case .masks: take(\.brushes)
             case .framing: take(\.crop, \.straighten, \.quarterTurns, \.isMirrored)
@@ -287,6 +295,8 @@ extension Adjustments {
         try read(.lutStrength, \.lutStrength); try read(.crop, \.crop); try read(.straighten, \.straighten)
         try read(.subjectExposure, \.subjectExposure); try read(.backgroundExposure, \.backgroundExposure)
         try read(.backgroundSaturation, \.backgroundSaturation); try read(.backgroundBlur, \.backgroundBlur)
+        try read(.skyExposure, \.skyExposure); try read(.skyContrast, \.skyContrast)
+        try read(.skyTemperature, \.skyTemperature); try read(.skySaturation, \.skySaturation)
         try read(.skinSmoothing, \.skinSmoothing); try read(.eyeBrightness, \.eyeBrightness)
         try read(.teethWhitening, \.teethWhitening); try read(.spots, \.spots); try read(.removals, \.removals)
         try read(.retouch, \.retouch)

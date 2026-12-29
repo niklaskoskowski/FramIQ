@@ -7,6 +7,7 @@
 @_exported import FramIQCore
 @_exported import ImportKit
 @_exported import LensKit
+@_exported import ModelKit
 @_exported import PeopleKit
 @_exported import PerformanceKit
 @_exported import ProjectStore
@@ -238,7 +239,7 @@ public final class ProjectEngine: Sendable {
         /// The photo before any edit, for the white balance and for painted areas.
         public func unedited(_ adjustments: Adjustments) -> CIImage { base(adjustments) }
         public func render(_ adjustments: Adjustments, lut: PreparedLUT?, aids: RenderAids = .none, applyCrop: Bool = true) -> CIImage {
-            Renderer.render(aids.retouched(base(adjustments), adjustments), adjustments, look: look, lut: lut, mask: aids.subject(adjustments), backdrop: aids.backdrop, applyCrop: applyCrop)
+            Renderer.render(aids.retouched(base(adjustments), adjustments), adjustments, look: look, lut: lut, mask: aids.subject(adjustments), sky: aids.sky(adjustments), backdrop: aids.backdrop, applyCrop: applyCrop)
         }
     }
 
@@ -388,7 +389,7 @@ public final class ProjectEngine: Sendable {
 
     private func removeOwnFiles(of photoID: String) {
         for size in PreviewStore.Size.allCases { try? FileManager.default.removeItem(at: previews.url(photoID, size)) }
-        try? FileManager.default.removeItem(at: store.masksURL.appending(path: "\(photoID).png"))
+        for file in (try? FileManager.default.contentsOfDirectory(at: store.masksURL, includingPropertiesForKeys: nil)) ?? [] where file.lastPathComponent.hasPrefix(photoID) { try? FileManager.default.removeItem(at: file) }
     }
 
     /// Second versions of photos, each with its own edit. The files on disk exist only once.

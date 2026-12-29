@@ -1,22 +1,30 @@
 import CoreImage
+import CryptoKit
 import Foundation
+
+public enum SkyError: LocalizedError {
+    case noModel
+    public var errorDescription: String? { "Die Himmelserkennung fehlt auf diesem Mac. Lade sie in „Bearbeiten“ unter „Himmel“." }
+}
 
 /// What has to be found in a photo before some adjustments can be applied.
 public struct RenderAids: Sendable {
     public var mask: CIImage?
+    public var sky: CIImage?
     public var faces: FaceMap?
     /// Picture for behind the subject.
     public var backdrop: CIImage?
     /// Percent per face.
     public var strengths: [String: Double]
     public var removal: Removal?
-    public init(mask: CIImage? = nil, faces: FaceMap? = nil, backdrop: CIImage? = nil, strengths: [String: Double] = [:], removal: Removal? = nil) {
-        self.mask = mask; self.faces = faces; self.backdrop = backdrop; self.strengths = strengths; self.removal = removal
+    public init(mask: CIImage? = nil, faces: FaceMap? = nil, backdrop: CIImage? = nil, strengths: [String: Double] = [:], removal: Removal? = nil, sky: CIImage? = nil) {
+        self.mask = mask; self.faces = faces; self.backdrop = backdrop; self.strengths = strengths; self.removal = removal; self.sky = sky
     }
     public static let none = RenderAids()
     public func retouched(_ image: CIImage, _ a: Adjustments) -> CIImage { Retoucher.apply(to: removed(image, a), a, map: faces, strengths: strengths) }
     /// The mask was made before something was removed. What covers it belongs to the subject only if its source does.
     public func subject(_ a: Adjustments) -> CIImage? { mask.map { removed($0, a, keepsLight: false) } }
+    public func sky(_ a: Adjustments) -> CIImage? { sky.map { removed($0, a, keepsLight: false) } }
     private func removed(_ image: CIImage, _ a: Adjustments, keepsLight: Bool = true) -> CIImage {
         guard let removal, !a.removals.isEmpty else { return image }
         return ObjectRemover.apply(removal, to: image, keepsLight: keepsLight)
@@ -66,19 +74,51 @@ extension ProjectEngine {
     public func aids(for photoID: String, _ a: Adjustments, _ snapshot: ProjectStore.Snapshot) async throws -> RenderAids {
         let faces = snapshot.faces[photoID] ?? []
         return RenderAids(mask: a.needsMask ? try await mask(for: photoID) : nil, faces: a.needsFaces ? await faceMap(for: photoID, faces: faces) : nil,
-                          backdrop: a.backdrop?.image.flatMap(backdrop), strengths: Self.strengths(faces, people: snapshot.people), removal: try await removal(for: photoID, a.removals))
+                          backdrop: a.backdrop?.image.flatMap(backdrop), strengths: Self.strengths(faces, people: snapshot.people), removal: try await removal(for: photoID, a.removals),
+                          sky: a.needsSky ? try await sky(for: photoID) : nil)
     }
 
     /// What covers the painted places. It is found in the preview, so it is the same in every size.
     public func removal(for photoID: String, _ strokes: [BrushStroke]) async throws -> Removal? {
         guard !strokes.isEmpty else { return nil }
-        // Without it the object would silently be back in the export.
-        guard let preview = previews.load(photoID, .preview) else { throw ImportError.unreadable }
+        // The first result stays, so later the photo looks the same with or without the model and in the export.
+        let sum = SHA256.hash(data: try JSONEncoder().encode(strokes)).prefix(12).map { String(format: "%02x", $0) }.joined()
+        let file = store.masksURL.appending(path: "\(photoID)-\(sum).fill"), previews = previews
         let found = await removals.removal(for: photoID, strokes) {
-            BrushRaster.image(for: strokes, width: Double(preview.width), height: Double(preview.height)).flatMap { ObjectRemover.find(in: preview, painted: $0) }
+            if let known = (try? Data(contentsOf: file)).flatMap(Removal.init(data:)) { return known }
+            guard let preview = previews.load(photoID, .preview), let painted = BrushRaster.image(for: strokes, width: Double(preview.width), height: Double(preview.height)) else { return nil }
+            let found = ObjectRemover.find(in: preview, painted: painted, imagine: Imagination.isAvailable ? { Imagination.fill($0, hole: $1) } : nil)
+            Self.keepLatestFills(of: photoID, next: file)
+            if let data = try? found?.data() { try? data.write(to: file, options: .atomic) }
+            return found
         }
+        // Without it the object would silently be back in the export.
         guard let found else { throw ImportError.unreadable }
         return found
+    }
+
+    /// Every further stroke leaves a file. Older ones are only needed for undo, and can be computed again.
+    private static func keepLatestFills(of photoID: String, next file: URL) {
+        let folder = file.deletingLastPathComponent()
+        let files = ((try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? [])
+            .filter { $0.lastPathComponent.hasPrefix(photoID + "-") && $0.pathExtension == "fill" }
+        func date(_ url: URL) -> Date { (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast }
+        for old in files.sorted(by: { date($0) > date($1) }).dropFirst(9) { try? FileManager.default.removeItem(at: old) }
+    }
+
+    /// White where the sky is, computed once. `nil` if there is none.
+    public func sky(for photoID: String) async throws -> CIImage? {
+        let file = store.masksURL.appending(path: "\(photoID)-sky.png")
+        if let known = CIImage(contentsOf: file, options: [.colorSpace: NSNull()]) { return known }
+        // On another Mac the edit must not silently lose its sky.
+        guard LocalModel.sky.isInstalled else { throw SkyError.noModel }
+        guard let preview = previews.load(photoID, .preview) else { throw ImportError.unreadable }
+        guard let mask = await Task.detached(priority: .userInitiated, operation: { SkyFinder.mask(for: preview) }).value else { return nil }
+        if let target = CGImageDestinationCreateWithURL(file as CFURL, "public.png" as CFString, 1, nil) {
+            CGImageDestinationAddImage(target, mask, nil)
+            CGImageDestinationFinalize(target)
+        }
+        return CIImage(cgImage: mask, options: [.colorSpace: NSNull()])
     }
 
     // MARK: New backgrounds
@@ -231,7 +271,7 @@ extension ProjectEngine {
         }
         let isSmall = longEdge <= PreviewStore.Size.thumbnail.rawValue && a.crop == .full
         guard let preview = previews.load(photoID, isSmall ? .thumbnail : .preview) else { return nil }
-        return Renderer.render(aids.retouched(CIImage(cgImage: preview), a), a, lut: lut, mask: aids.subject(a), backdrop: aids.backdrop)
+        return Renderer.render(aids.retouched(CIImage(cgImage: preview), a), a, lut: lut, mask: aids.subject(a), sky: aids.sky(a), backdrop: aids.backdrop)
     }
 
     /// Small picture of a photo as it looks after editing, for grids and lists.

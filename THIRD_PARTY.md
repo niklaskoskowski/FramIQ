@@ -11,10 +11,13 @@ FramIQ itself is MIT licensed. It builds on the work below. This list only conta
 | [Lensfun](https://github.com/lensfun/lensfun) 0.3.4 | Lens correction | LGPL 3 |
 | [Lensfun database](https://github.com/lensfun/lensfun) 0.3.4 | Measured lenses | CC BY-SA 3.0 |
 | [SFace](https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface) (OpenCV Zoo, 2021dec) | Recognizing the same person | Apache 2.0 |
+| [LaMa](https://github.com/advimman/lama), [Core ML version](https://huggingface.co/mlboydaisuke/LaMa-CoreML) | Imagining what is behind removed objects | Apache 2.0 |
+| [Sky-Segmentation-and-Post-processing](https://github.com/xiongzhu666/Sky-Segmentation-and-Post-processing), [Core ML version](https://huggingface.co/twistlabs/fotometis-sky) | Finding the sky | MIT |
 | [Facet](https://github.com/ncoevoet/facet) | Ideas, start values for grouping, score weights and genre profiles | MIT |
 
 Face, aesthetics, similarity and saliency models are part of macOS (Apple Vision). RAW files are developed by Apple's
 Core Image, and by LibRaw if macOS does not know the camera. No model weights are shipped.
+LaMa and the sky model are downloaded from Hugging Face when a user asks for them, in a fixed version checked against SHA-256.
 SFace is downloaded from OpenCV once, when a user turns on people, and checked against a fixed SHA-256.
 
 The S-Log3/S-Gamut3.Cine and F-Log2 curves follow the formulas published by Sony and Fujifilm.

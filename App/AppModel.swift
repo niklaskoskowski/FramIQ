@@ -258,6 +258,19 @@ final class AppModel {
         }
     }
 
+    // MARK: Models
+
+    private var installedModels = Set([LocalModel.inpainting, .sky].filter(\.isInstalled).map(\.id))
+    func has(_ model: LocalModel) -> Bool { installedModels.contains(model.id) }
+
+    func install(_ model: LocalModel) {
+        run("Modell wird geladen", total: 100) { _ in
+            let report = self.report()
+            try await model.install { report(Int($0 * 100), 100) }
+            self.installedModels.insert(model.id)
+        }
+    }
+
     // MARK: Waiting for new photos
 
     var isWatching: Bool { watcher != nil }

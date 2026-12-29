@@ -14,7 +14,8 @@ struct PatchFiller {
     /// - Parameters:
     ///   - hole: what has to be filled.
     ///   - blocked: what must not be copied, at least the hole.
-    static func fill(_ pixels: [Pixel], width: Int, height: Int, hole: [Bool], blocked: [Bool]) -> Field? {
+    ///   - guide: how the filled picture should look. Then only parts are searched that look like it.
+    static func fill(_ pixels: [Pixel], width: Int, height: Int, hole: [Bool], blocked: [Bool], guide: [Pixel]? = nil) -> Field? {
         guard hole.contains(true), width > radius * 2, height > radius * 2 else { return nil }
         var levels = [Level(width: width, height: height, pixels: pixels, hole: hole, blocked: blocked)]
         guard sources(of: levels[0]).count >= 64 else { return nil }
@@ -23,6 +24,11 @@ struct PatchFiller {
             let next = half(last)
             guard sources(of: next).count >= 64 else { break }
             levels.append(next)
+        }
+        if let guide {
+            var guides = [Level(width: width, height: height, pixels: guide, hole: [Bool](repeating: false, count: hole.count), blocked: blocked)]
+            while guides.count < levels.count { guides.append(half(guides[guides.count - 1])) }
+            return follow(guides.map(\.pixels), levels)
         }
         // The result depends on the first guess. Several are tried, and the one that fits its surroundings best is kept.
         let attempts = Attempts(), starts = levels
@@ -41,6 +47,30 @@ struct PatchFiller {
             lock.withLock { if found.map({ (result.cost, index) < ($0.cost, $0.index) }) ?? true { found = (result.field, result.cost, index) } }
         }
         var best: Field? { lock.withLock { found?.field } }
+    }
+
+    private static func follow(_ guides: [[Pixel]], _ levels: [Level]) -> Field {
+        var random = Random(seed: 1), field: [Int32] = [], colors: [Pixel] = []
+        for index in levels.indices.reversed() {
+            var level = levels[index]
+            // The guide counts as much as the real surroundings.
+            let solver = Solver(level, trustsHole: true)
+            colors = level.pixels
+            for i in colors.indices where level.hole[i] { colors[i] = guides[index][i] }
+            field = index == levels.count - 1 ? solver.targets.map { _ in solver.sources[random.next(solver.sources.count)] } : solver.enlarged(field, from: levels[index + 1], random: &random)
+            _ = solver.match(&field, colors: colors, sweeps: index == levels.count - 1 ? 8 : 4, random: &random, isLast: false)
+            level.pixels = colors
+            if index == 0 {
+                // Parts that fit together matter more than an exact copy of the guide.
+                for _ in 0..<2 {
+                    let voted = solver.vote(field, over: colors, costs: nil)
+                    for i in colors.indices where level.hole[i] { colors[i] = (voted[i] + colors[i]) / 2 }
+                    _ = solver.match(&field, colors: colors, sweeps: 2, random: &random, isLast: true)
+                }
+                solver.calm(&field, colors: colors)
+            }
+        }
+        return Solver(levels[0]).result(field)
     }
 
     private static func fill(_ levels: [Level], isGuided: Bool, random: Random) -> (field: Field, cost: Float) {
@@ -63,15 +93,9 @@ struct PatchFiller {
                 colors = solver.vote(field, over: colors, costs: costs)
             }
         }
-        let solver = Solver(levels[0]), width = levels[0].width, height = levels[0].height, cost = solver.misfit(field, colors: colors)
+        let solver = Solver(levels[0]), cost = solver.misfit(field, colors: colors)
         solver.calm(&field, colors: colors)
-        var offsets = [SIMD2<Int32>](repeating: .zero, count: width * height), covers = [Bool](repeating: false, count: width * height)
-        for (n, target) in solver.targets.enumerated() {
-            let t = Int(target), s = Int(field[n])
-            offsets[t] = SIMD2(Int32(s % width - t % width), Int32(s / width - t / width))
-            covers[t] = true
-        }
-        return (Field(width: width, height: height, offsets: offsets, covers: covers), cost)
+        return (solver.result(field), cost)
     }
 
     /// The same result every time, so a photo looks the same tomorrow and in the export.
@@ -165,7 +189,7 @@ struct PatchFiller {
         /// Up to this distance every place is equally welcome. Otherwise large fills would repeat a narrow strip next to the hole.
         let reach: Float, distanceCost: Float
 
-        init(_ level: Level) {
+        init(_ level: Level, trustsHole: Bool = false) {
             (width, height, pixels, hole) = (level.width, level.height, level.pixels, level.hole)
             isSource = PatchFiller.clear(level.blocked, level.width, level.height)
             sources = isSource.indices.filter { [isSource] in isSource[$0] }.map(Int32.init)
@@ -175,7 +199,7 @@ struct PatchFiller {
             for (n, t) in targets.enumerated() { place[Int(t)] = Int32(n) }
             self.place = place
             let depth = PatchFiller.distances(level.hole, level.width, level.height)
-            trust = depth.map { powf(1.3, -Float($0)) }
+            trust = depth.map { trustsHole ? 1 : powf(1.3, -Float($0)) }
             reach = Float(depth.max() ?? 0) * 3 + 6
             distanceCost = 0.05 / Float(level.width + level.height)
         }
@@ -199,6 +223,16 @@ struct PatchFiller {
                 if sum > end { return .infinity }
             }
             return sum / weight + far
+        }
+
+        func result(_ field: [Int32]) -> Field {
+            var offsets = [SIMD2<Int32>](repeating: .zero, count: width * height), covers = [Bool](repeating: false, count: width * height)
+            for (n, target) in targets.enumerated() {
+                let t = Int(target), s = Int(field[n])
+                offsets[t] = SIMD2(Int32(s % width - t % width), Int32(s / width - t / width))
+                covers[t] = true
+            }
+            return Field(width: width, height: height, offsets: offsets, covers: covers)
         }
 
         /// How visible the fill is: the average difference between the patches and what they are copied from.

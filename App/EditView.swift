@@ -116,6 +116,9 @@ final class EditSession {
     @ObservationIgnored private var faces: [Face] = []
     @ObservationIgnored private var faceTask: Task<Void, Never>?
     @ObservationIgnored private var maskTask: Task<Void, Never>?
+    @ObservationIgnored private var skyTask: Task<Void, Never>?
+    /// Set when the photo shows no sky.
+    private(set) var hasNoSky = false
     @ObservationIgnored private var removalTask: Task<Void, Never>?
     @ObservationIgnored private var searchedRemovals: [BrushStroke] = []
     @ObservationIgnored private var histogramTask: Task<Void, Never>?
@@ -133,7 +136,8 @@ final class EditSession {
             output = nil; opened = nil; histogram = nil
             maskTask?.cancel()
             faceTask?.cancel()
-            removalTask?.cancel()
+            removalTask?.cancel(); skyTask?.cancel()
+            skyTask = nil; hasNoSky = false
             searchedRemovals = []; openRemoval = nil
             aids = .none; backdropName = nil; maskTask = nil; faceTask = nil; hasNoSubject = false; cast = nil
             tool = .none; maskID = nil; showsMask = nil; full = nil
@@ -192,6 +196,7 @@ final class EditSession {
         prepareMask(model)
         prepareFaces(model)
         prepareRemovals(model)
+        prepareSky(model)
         if backdropName != draft.backdrop?.image { backdropName = draft.backdrop?.image; aids.backdrop = backdropName.flatMap { model.engine?.backdrop($0) } }
 
         guard let id = draft.lutID, let record = model.data.luts.first(where: { $0.id == id }) else { lut = nil; return }
@@ -217,6 +222,17 @@ final class EditSession {
             let map = await engine.faceMap(for: photoID, faces: faces)
             guard !Task.isCancelled else { return }
             aids.faces = map
+            render()
+        }
+    }
+
+    private func prepareSky(_ model: AppModel) {
+        guard draft.needsSky, skyTask == nil, let photoID, let engine = model.engine else { return }
+        skyTask = Task {
+            let found = try? await engine.sky(for: photoID)
+            guard !Task.isCancelled else { return }
+            aids.sky = found
+            hasNoSky = found == nil
             render()
         }
     }
@@ -535,6 +551,7 @@ private struct EditInspector: View {
                 slider("Hintergrund unscharf", \.backgroundBlur, in: 0...100)
                 slider("Sättigung im Hintergrund", \.backgroundSaturation)
             }
+            skySection
             Section("Look") {
                 if session.hasCameraLook {
                     Toggle("Look der Kamera", isOn: binding(\.useCameraLook, "Look der Kamera"))
@@ -629,6 +646,24 @@ private struct EditInspector: View {
         }
     }
 
+    @ViewBuilder private var skySection: some View {
+        if session.draft.backdrop == nil {
+            Section("Himmel") {
+                if model.has(.sky) || session.draft.needsSky {
+                    if session.hasNoSky { Text(model.has(.sky) ? "Kein Himmel gefunden" : "Die Himmelserkennung fehlt auf diesem Mac.").foregroundStyle(.secondary) }
+                    slider("Belichtung", \.skyExposure, in: -2...2, digits: 2)
+                    slider("Kontrast", \.skyContrast)
+                    slider("Temperatur", \.skyTemperature)
+                    slider("Sättigung", \.skySaturation)
+                }
+                if !model.has(.sky) {
+                    Button("Himmelserkennung laden") { model.install(.sky) }.disabled(model.isBlocked)
+                        .help("Einmalig 2,5 MB von huggingface.co. Deine Fotos bleiben auf dem Mac.")
+                }
+            }
+        }
+    }
+
     @ViewBuilder private var removalSection: some View {
         @Bindable var session = session
         Section("Gegenstände entfernen") {
@@ -639,6 +674,10 @@ private struct EditInspector: View {
                 LabeledContent("Entfernte Stellen") {
                     Button("Zurücknehmen") { session.change(model) { $0.removals = [] }; session.commit("Entfernen", model) }
                 }
+            }
+            if !model.has(.inpainting) {
+                Button("Modell für schwierige Stellen laden …") { model.install(.inpainting) }.disabled(model.isBlocked)
+                    .help("Einmalig 217 MB von huggingface.co. Danach gelingen auch große Flächen und Stellen mit vielen Kanten. Deine Fotos bleiben auf dem Mac.")
             }
         }
     }
