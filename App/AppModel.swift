@@ -84,6 +84,9 @@ final class AppModel {
     var learned = Learned()
     var sharing = Sharing()
     var sites = Sites()
+    private var watcher: FolderWatcher?
+    @ObservationIgnored private var isTakingArrivals = false
+    @ObservationIgnored private var arrivesAgain = false
     private var task: Task<Void, Never>?
     private var isAnalyzing = false
     @ObservationIgnored private var resumesAnalysis = false
@@ -113,6 +116,7 @@ final class AppModel {
 
     func close() {
         stopSharing()
+        (watcher, isTakingArrivals, arrivesAgain) = (nil, false, false)
         learned.task?.cancel()
         // Keeps the project file up to date. If its disk is missing, the project itself still has everything.
         if let engine, let path = data.info.filePath { try? engine.saveProjectFile(to: URL(filePath: path)) }
@@ -249,6 +253,50 @@ final class AppModel {
             try await Self.background { try engine.regroup() }
             self.refresh()
             try await self.analyze(engine)
+        }
+    }
+
+    // MARK: Waiting for new photos
+
+    var isWatching: Bool { watcher != nil }
+
+    /// Photos that arrive in the folders of the project are added by themselves, for example from a camera that saves there.
+    func watch(_ isOn: Bool) {
+        guard isOn else { watcher = nil; return }
+        if data.sources.isEmpty {
+            let panel = NSOpenPanel()
+            panel.canChooseFiles = false
+            panel.canChooseDirectories = true
+            panel.canCreateDirectories = true
+            panel.message = "In welchem Ordner kommen die neuen Fotos an?"
+            panel.prompt = "Auf Fotos warten"
+            guard panel.runModal() == .OK, let folder = panel.url, let engine else { return }
+            guard attempt("Der Ordner konnte nicht geöffnet werden.", { _ = try engine.store.source(for: folder) }) else { return }
+            refresh()
+        }
+        watcher = FolderWatcher(data.sources.values.map(\.url)) { [weak self] in Task { @MainActor in self?.takeArrivals() } }
+        takeArrivals()
+    }
+
+    private func takeArrivals() {
+        // Everything that comes in while files are still being written belongs to the same round.
+        guard isWatching, let engine, !isTakingArrivals else { arrivesAgain = isTakingArrivals; return }
+        isTakingArrivals = true
+        Task {
+            let newest = data.photos.last?.id, follows = photoID == nil || photoID == newest || data.photos.isEmpty
+            do {
+                let arrived = try await engine.addArrivals()
+                guard self.engine === engine else { return }
+                if let last = arrived.last {
+                    try await Self.background { try engine.regroup() }
+                    refresh()
+                    // Whoever looks at an older photo is not interrupted.
+                    if follows, mode != .edit, let group = groups.first(where: { $0.photoIDs.contains(last.id) }) { groupID = group.id; photoID = last.id }
+                    process()
+                }
+            } catch { watcher = nil; show("Neue Fotos konnten nicht hinzugefügt werden.", error) }
+            isTakingArrivals = false
+            if arrivesAgain { arrivesAgain = false; takeArrivals() }
         }
     }
 

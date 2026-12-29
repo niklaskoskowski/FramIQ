@@ -54,10 +54,40 @@ public final class ProjectEngine: Sendable {
     @discardableResult
     public func addFolder(_ folder: URL) throws -> Int {
         let source = try store.source(for: folder)
-        let photos = FolderScanner.shots(in: folder).map {
-            CameraMetadata.read(into: Photo(sourceID: source.id, rawPath: $0.rawPath, jpegPath: $0.jpegPath), root: source.url)
+        return try store.add(try newShots(in: source).map { CameraMetadata.read(into: Photo(sourceID: source.id, rawPath: $0.rawPath, jpegPath: $0.jpegPath), root: source.url) })
+    }
+
+    /// Files in a folder of the project that are not in it yet.
+    private func newShots(in source: Source) throws -> [FolderScanner.Shot] {
+        let known = Set(try store.snapshot().photos.filter { $0.sourceID == source.id && $0.copyOf == nil }.map { FolderScanner.Shot(rawPath: $0.rawPath, jpegPath: $0.jpegPath) })
+        return FolderScanner.shots(in: source.url).filter { !known.contains($0) }
+    }
+
+    /// Adds what arrived in the folders of the project, once the files are complete.
+    /// - Returns: the new photos, oldest first.
+    public func addArrivals() async throws -> [Photo] {
+        func sizes() throws -> [URL: Int] {
+            var sizes: [URL: Int] = [:]
+            for source in try store.snapshot().sources.values {
+                for path in try newShots(in: source).flatMap({ [$0.rawPath, $0.jpegPath] }).compactMap(\.self) {
+                    let file = source.url.appending(path: path)
+                    sizes[file] = (try? FileManager.default.attributesOfItem(atPath: file.path))?[.size] as? Int ?? 0
+                }
+            }
+            return sizes
         }
-        return try store.add(photos)
+        // A camera or a copy still writes as long as something grows or joins.
+        var last = try sizes()
+        guard !last.isEmpty else { return [] }
+        for _ in 0..<120 {
+            try await Task.sleep(for: .milliseconds(700))
+            let now = try sizes()
+            if now == last, !now.values.contains(0) { break }
+            last = now
+        }
+        let before = Set(try store.snapshot().photos.map(\.id))
+        for source in try store.snapshot().sources.values where FileManager.default.fileExists(atPath: source.path) { _ = try addFolder(source.url) }
+        return try store.snapshot().photos.filter { !before.contains($0.id) }
     }
 
     // MARK: Analysis

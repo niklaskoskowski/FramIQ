@@ -27,6 +27,7 @@ struct ProjectView: View {
                     } actions: {
                         Button("Fotos hinzufügen …") { model.chooseFolders() }.buttonStyle(.borderedProminent)
                         Button("Von Karte kopieren …") { model.sheet = .copyCard }
+                        if !model.isWatching { Button("Auf neue Fotos warten …") { model.watch(true) }.help("Zeigt Fotos sofort, die eine Kamera oder ein anderes Programm in einem Ordner sichert.") }
                     }
                 } else {
                     switch model.mode {
@@ -167,6 +168,16 @@ struct JobStatus: View {
         } else if !model.data.failures.isEmpty {
             notice(model.data.failures.count == 1 ? "Eine Datei ist nicht lesbar." : "\(model.data.failures.count) Dateien sind nicht lesbar.", action: "Erneut prüfen") { model.retryFailures() }
                 .help(model.data.failures.prefix(20).compactMap { model.photos[$0.photoID]?.fileName }.joined(separator: "\n"))
+        } else if model.isWatching {
+            HStack {
+                Text("Wartet auf neue Fotos").foregroundStyle(.secondary)
+                Spacer()
+                Button("Nicht mehr warten", systemImage: "xmark.circle.fill") { model.watch(false) }
+                    .labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(.secondary).help("Nicht mehr warten")
+            }
+            .font(.callout)
+            .padding(12)
+            .background(.bar)
         }
     }
 

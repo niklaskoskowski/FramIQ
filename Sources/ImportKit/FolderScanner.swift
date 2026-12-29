@@ -24,6 +24,7 @@ public enum FolderScanner {
     public struct Shot: Sendable, Hashable {
         public var rawPath: String?
         public var jpegPath: String?
+        public init(rawPath: String? = nil, jpegPath: String? = nil) { self.rawPath = rawPath; self.jpegPath = jpegPath }
     }
 
     /// Finds photos below a folder and pairs RAW and JPEG with the same name in the same folder.

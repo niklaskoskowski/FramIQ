@@ -24,6 +24,33 @@ import Testing
         Dictionary(uniqueKeysWithValues: snapshot.photos.map { ($0.id, $0.baseName) })
     }
 
+    @Test func arrivalsAreAddedOnceTheyAreComplete() async throws {
+        let engine = ProjectEngine(store: try .create(at: project)), inbox = folder.appending(path: "Eingang")
+        try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+        #expect(try engine.addFolder(inbox) == 0)
+        #expect(try await engine.addArrivals().isEmpty)
+        let files = try FileManager.default.contentsOfDirectory(at: photos, includingPropertiesForKeys: nil).filter { $0.pathExtension.lowercased() == "jpg" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+        let (events, signal) = AsyncStream<Void>.makeStream()
+        let watcher = try #require(FolderWatcher([inbox]) { signal.yield() })
+        // Written slowly, like by a camera.
+        let data = try Data(contentsOf: files[0]), target = inbox.appending(path: "Neu/A.jpg")
+        let writer = Task {
+            try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.prefix(1000).write(to: target)
+            let handle = try FileHandle(forWritingTo: target); try handle.seekToEnd()
+            for part in stride(from: 1000, to: data.count, by: data.count / 3) { try await Task.sleep(for: .milliseconds(400)); try handle.write(contentsOf: data[part..<min(part + data.count / 3, data.count)]) }
+            try handle.close()
+        }
+        for await _ in events { break }
+        let arrived = try await engine.addArrivals()
+        try await writer.value
+        #expect(arrived.map(\.baseName) == ["A"] && arrived[0].width > 0 && arrived[0].capturedAt != nil)
+        try FileManager.default.copyItem(at: files[1], to: inbox.appending(path: "B.jpg"))
+        #expect(try await engine.addArrivals().map(\.baseName) == ["B"])
+        #expect(try await engine.addArrivals().isEmpty)
+        withExtendedLifetime(watcher) {}
+    }
+
     @Test func importsGroupsAndCulls() async throws {
         let engine = try await processed()
         let snapshot = try engine.store.snapshot(), names = names(snapshot)
