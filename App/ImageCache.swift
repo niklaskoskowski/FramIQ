@@ -22,7 +22,31 @@ final class ImageCache {
     }
 }
 
+/// Lets only a few pictures be computed at the same time.
+private actor Gate {
+    private var free = 3
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+    func enter() async { if free > 0 { free -= 1 } else { await withCheckedContinuation { waiting.append($0) } } }
+    func leave() { if waiting.isEmpty { free += 1 } else { waiting.removeLast().resume() } }
+}
+
 extension ImageCache {
+    private static let gate = Gate()
+    private static func key(_ id: String, _ adjustments: Adjustments) -> NSString { "edited-\(id)-\(adjustments.hashValue)" as NSString }
+
+    func cachedEdited(_ id: String, _ adjustments: Adjustments) -> CGImage? { cache.object(forKey: Self.key(id, adjustments)) }
+
+    /// The photo as it looks after editing.
+    func edited(_ id: String, _ adjustments: Adjustments, _ engine: ProjectEngine, _ data: ProjectStore.Snapshot) async -> CGImage? {
+        if let known = cachedEdited(id, adjustments) { return known }
+        await Self.gate.enter()
+        // Scrolled past in the meantime.
+        let image = Task.isCancelled ? nil : await Task.detached(priority: .utility) { await engine.editedThumbnail(id, adjustments, data) }.value
+        await Self.gate.leave()
+        if let image { cache.setObject(image, forKey: Self.key(id, adjustments), cost: image.bytesPerRow * image.height) }
+        return image
+    }
+
     func face(_ face: Face) async -> CGImage? {
         let key = "face-\(face.id)" as NSString
         if let known = cache.object(forKey: key) { return known }
@@ -69,18 +93,23 @@ struct Thumbnail: View {
     let photoID: String
     @State private var image: CGImage?
 
+    private struct Key: Equatable { var id: String; var isAnalyzed: Bool; var adjustments: Adjustments? }
+
     var body: some View {
+        let edit = model.data.edits[photoID].flatMap { $0.adjustments.isNeutral ? nil : $0.adjustments }
         // Reserve the space, so nothing moves when the picture arrives.
         Rectangle().fill(.quaternary)
             .overlay {
-                if let image = image ?? model.thumbnails.cached(photoID, .thumbnail) {
+                if let image = image ?? edit.flatMap({ model.thumbnails.cachedEdited(photoID, $0) }) ?? model.thumbnails.cached(photoID, .thumbnail) {
                     Image(decorative: image, scale: 1).resizable().scaledToFill()
                 }
             }
             .clipShape(.rect(cornerRadius: 6))
             // Runs again once a freshly imported photo has been analyzed.
-            .task(id: "\(photoID)\(model.data.scores[photoID] != nil)") {
-                image = await model.thumbnails.image(photoID, .thumbnail)
+            .task(id: Key(id: photoID, isAnalyzed: model.data.scores[photoID] != nil, adjustments: edit)) {
+                guard let edit, let engine = model.engine else { image = await model.thumbnails.image(photoID, .thumbnail); return }
+                if image == nil { image = await model.thumbnails.image(photoID, .thumbnail) }
+                if let edited = await model.thumbnails.edited(photoID, edit, engine, model.data), !Task.isCancelled { image = edited }
             }
             .accessibilityHidden(true)
     }

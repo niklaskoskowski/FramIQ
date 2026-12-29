@@ -206,6 +206,9 @@ public final class ProjectStore: Sendable {
             try db.alter(table: "decisions") { t in t.add(column: "color", .text) }
             try db.alter(table: "people") { t in t.add(column: "minimumKept", .integer) }
         }
+        migrator.registerMigration("6") { db in
+            try db.alter(table: "photos") { t in t.add(column: "copyOf", .text).references("photos", onDelete: .cascade) }
+        }
         return migrator
     }
 
@@ -231,6 +234,17 @@ public final class ProjectStore: Sendable {
         public var undoLabel: String?
         public var redoLabel: String?
         public init() {}
+
+        /// Groups without virtual copies: a copy is a choice already made and says nothing about a series.
+        public var ownGroups: [PhotoGroup] {
+            let copies = Set(photos.lazy.filter { $0.copyOf != nil }.map(\.id))
+            guard !copies.isEmpty else { return groups }
+            return groups.compactMap { group in
+                var group = group
+                group.photoIDs.removeAll(where: copies.contains)
+                return group.photoIDs.isEmpty ? nil : group
+            }
+        }
     }
 
     public func snapshot() throws -> Snapshot {
@@ -290,7 +304,7 @@ public final class ProjectStore: Sendable {
         try db.write { db in
             var known: [String: Photo] = [:]
             func key(_ p: Photo) -> String { p.sourceID + "/" + (p.primaryPath as NSString).deletingPathExtension.lowercased() }
-            for photo in try Photo.fetchAll(db) { known[key(photo)] = photo }
+            for photo in try Photo.filter(Column("copyOf") == nil).fetchAll(db) { known[key(photo)] = photo }
             var added = 0
             for photo in photos {
                 if var existing = known[key(photo)] {
@@ -298,12 +312,52 @@ public final class ProjectStore: Sendable {
                     existing.rawPath = photo.rawPath ?? existing.rawPath
                     existing.jpegPath = photo.jpegPath ?? existing.jpegPath
                     try existing.update(db)
+                    for var copy in try Photo.filter(Column("copyOf") == existing.id).fetchAll(db) {
+                        (copy.rawPath, copy.jpegPath) = (existing.rawPath, existing.jpegPath)
+                        try copy.update(db)
+                    }
                 } else {
                     try photo.insert(db)
                     added += 1
                 }
             }
             return added
+        }
+    }
+
+    /// Adds a second version of each photo with its own edit, and everything already known about the photo.
+    public func addCopies(of photoIDs: [String]) throws -> [Photo] {
+        try db.write { db in
+            var copies: [Photo] = []
+            for id in photoIDs {
+                guard var copy = try Photo.fetchOne(db, key: id) else { continue }
+                copy.id = UUID().uuidString
+                // A copy of a copy belongs to the original as well.
+                copy.copyOf = copy.copyOf ?? id
+                try copy.insert(db)
+                if var scores = try Scores.fetchOne(db, key: id) { scores.photoID = copy.id; try scores.insert(db) }
+                if var embedding = try Embedding.fetchOne(db, key: id) { embedding.photoID = copy.id; try embedding.insert(db) }
+                if var content = try PhotoContent.fetchOne(db, key: id) { content.photoID = copy.id; try content.insert(db) }
+                if var caption = try Caption.fetchOne(db, key: id) { caption.photoID = copy.id; try caption.insert(db) }
+                if var edit = try Edit.fetchOne(db, key: id) { edit.photoID = copy.id; try edit.insert(db) }
+                for var job in try JobRecord.filter(Column("photoID") == id).fetchAll(db) { job.photoID = copy.id; try job.insert(db) }
+                for var face in try Face.filter(Column("photoID") == id).fetchAll(db) {
+                    let print = try Faceprint.fetchOne(db, key: face.id)
+                    (face.id, face.photoID) = (UUID().uuidString, copy.id)
+                    try face.insert(db)
+                    if var print { print.faceID = face.id; try print.insert(db) }
+                }
+                var decision = try Decision.fetchOne(db, key: id) ?? Decision(photoID: id)
+                (decision.photoID, decision.verdict, decision.byUser, decision.reason) = (copy.id, .keep, true, nil)
+                try decision.insert(db)
+                for var group in try PhotoGroup.fetchAll(db) {
+                    guard let place = group.photoIDs.firstIndex(of: id) else { continue }
+                    group.photoIDs.insert(copy.id, at: place + 1)
+                    try group.update(db)
+                }
+                copies.append(copy)
+            }
+            return copies
         }
     }
 
@@ -398,7 +452,7 @@ public final class ProjectStore: Sendable {
             _ = try ProjectInfo.deleteAll(db)
             try info.insert(db)
             for source in sources { try source.insert(db) }
-            for photo in photos { try photo.insert(db) }
+            for photo in photos.sorted(by: { $0.copyOf == nil && $1.copyOf != nil }) { try photo.insert(db) }
             for decision in decisions { try decision.insert(db) }
             for edit in edits { try edit.insert(db) }
             for lut in luts { try lut.insert(db) }
@@ -473,7 +527,14 @@ public final class ProjectStore: Sendable {
                 else if remaining != group.photoIDs { group.photoIDs = remaining; try group.update(db) }
             }
             // Undoing actions on photos that no longer exist is impossible.
-            _ = try HistoryRecord.deleteAll(db)
+            let gone = Set(photoIDs)
+            for var record in try HistoryRecord.fetchAll(db) {
+                let count = record.decisions.count + record.edits.count
+                record.decisions.removeAll { gone.contains($0.before.photoID) }
+                record.edits.removeAll { gone.contains($0.before.photoID) }
+                guard count != record.decisions.count + record.edits.count else { continue }
+                if record.decisions.isEmpty && record.edits.isEmpty && record.people.isEmpty && record.tags.isEmpty { try record.delete(db) } else { try record.update(db) }
+            }
         }
     }
 

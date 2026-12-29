@@ -24,6 +24,77 @@ public struct RetouchSpot: Codable, Sendable, Hashable {
     }
 }
 
+/// A color added to dark, medium or bright areas.
+public struct ToneColor: Codable, Sendable, Hashable {
+    /// Degrees, 0…360.
+    public var hue = 0.0
+    /// 0…100. Without it the hue has no effect.
+    public var strength = 0.0
+    public var luminance = 0.0
+    public init(hue: Double = 0, strength: Double = 0, luminance: Double = 0) { self.hue = hue; self.strength = strength; self.luminance = luminance }
+    public var isNeutral: Bool { strength == 0 && luminance == 0 }
+}
+
+public struct Grading: Codable, Sendable, Hashable {
+    public var shadows = ToneColor(), midtones = ToneColor(), highlights = ToneColor()
+    public init() {}
+    public var isNeutral: Bool { shadows.isNeutral && midtones.isNeutral && highlights.isNeutral }
+}
+
+/// One movement of the brush. Positions are 0…1 in the photo as it was taken, the radius is relative to its long edge.
+public struct BrushStroke: Codable, Sendable, Hashable {
+    /// x and y in turn.
+    public var points: [Double]
+    public var radius: Double
+    /// 0 hard … 1 fully soft.
+    public var softness: Double
+    public var erases: Bool
+    public init(points: [Double] = [], radius: Double, softness: Double = 0.7, erases: Bool = false) {
+        self.points = points; self.radius = radius; self.softness = softness; self.erases = erases
+    }
+    public mutating func add(x: Double, y: Double) { points += [(x * 10_000).rounded() / 10_000, (y * 10_000).rounded() / 10_000] }
+}
+
+/// A painted area with its own adjustments.
+public struct BrushMask: Codable, Sendable, Hashable, Identifiable {
+    public var id: String
+    public var strokes: [BrushStroke] = []
+    /// Everything except the painted area.
+    public var isInverted = false
+    public var exposure = 0.0
+    public var contrast = 0.0
+    public var temperature = 0.0
+    public var saturation = 0.0
+    public init(id: String = UUID().uuidString) { self.id = id }
+    public var hasEffect: Bool { exposure != 0 || contrast != 0 || temperature != 0 || saturation != 0 }
+}
+
+/// Groups of settings that can be copied or saved on their own.
+public enum AdjustmentPart: String, Codable, Sendable, CaseIterable, Identifiable {
+    case light, whiteBalance, color, detail, look, effects, subject, retouch, masks, framing
+    public var id: String { rawValue }
+    /// Everything that is not tied to a single photo.
+    public static let lookParts: Set<AdjustmentPart> = Set(allCases).subtracting([.masks, .framing])
+}
+
+/// A saved set of adjustments, usable in every project.
+public struct Preset: Codable, Sendable, Hashable, Identifiable {
+    public var id: String
+    public var name: String
+    public var parts: Set<AdjustmentPart>
+    public var adjustments: Adjustments
+    /// LUTs belong to a project, so a preset brings its own along.
+    public struct LUT: Codable, Sendable, Hashable {
+        public var record: LUTRecord
+        public var cube: String
+        public init(record: LUTRecord, cube: String) { self.record = record; self.cube = cube }
+    }
+    public var lut: LUT?
+    public init(id: String = UUID().uuidString, name: String, parts: Set<AdjustmentPart>, adjustments: Adjustments) {
+        self.id = id; self.name = name; self.parts = parts; self.adjustments = Adjustments.neutral.taking(parts, from: adjustments)
+    }
+}
+
 /// All edits of one photo. Exposure is in stops, every other slider runs −100…100 (or 0…100).
 public struct Adjustments: Codable, Sendable, Hashable {
     public var exposure = 0.0
@@ -33,6 +104,18 @@ public struct Adjustments: Codable, Sendable, Hashable {
     public var highlights = 0.0
     public var shadows = 0.0
     public var saturation = 0.0
+    public var whites = 0.0
+    public var blacks = 0.0
+    /// Saturation that spares strong colors and skin.
+    public var vibrance = 0.0
+    public var grading = Grading()
+    /// 0…100.
+    public var sharpening = 0.0
+    public var noiseReduction = 0.0
+    /// Quarter turns clockwise, 0…3. Mirroring comes after turning.
+    public var quarterTurns = 0
+    public var isMirrored = false
+    public var brushes: [BrushMask] = []
     /// Output values at inputs 0, ¼, ½, ¾ and 1.
     public var curve: [Double] = Adjustments.linearCurve
     public var bands = [BandShift](repeating: BandShift(), count: HueBand.allCases.count)
@@ -67,14 +150,67 @@ public struct Adjustments: Codable, Sendable, Hashable {
     /// Whether faces have to be located in the photo.
     public var needsFaces: Bool { skinSmoothing != 0 || eyeBrightness != 0 || teethWhitening != 0 }
 
-    /// Everything except framing and single spots, for copying a look to other photos.
-    public func look(keepingFramingOf other: Adjustments) -> Adjustments {
+    /// Everything except framing, painted areas and single spots, for copying a look to other photos.
+    public func look(keepingFramingOf other: Adjustments) -> Adjustments { other.taking(AdjustmentPart.lookParts, from: self) }
+
+    /// Replaces some groups of settings. Covered spots and the lens correction always stay with their photo.
+    public func taking(_ parts: Set<AdjustmentPart>, from other: Adjustments) -> Adjustments {
         var copy = self
-        copy.crop = other.crop
-        copy.straighten = other.straighten
-        copy.spots = other.spots
-        copy.keepsLensErrors = other.keepsLensErrors
+        func take<each Value>(_ paths: repeat WritableKeyPath<Adjustments, each Value>) { repeat copy[keyPath: each paths] = other[keyPath: each paths] }
+        for part in parts {
+            switch part {
+            case .light: take(\.exposure, \.contrast, \.highlights, \.shadows, \.whites, \.blacks, \.curve)
+            case .whiteBalance: take(\.temperature, \.tint)
+            case .color: take(\.saturation, \.vibrance, \.bands, \.grading)
+            case .detail: take(\.sharpening, \.noiseReduction)
+            case .look: take(\.useCameraLook, \.lutID, \.lutStrength)
+            case .effects: take(\.grain, \.vignette)
+            case .subject: take(\.subjectExposure, \.backgroundExposure, \.backgroundSaturation, \.backgroundBlur)
+            case .retouch: take(\.skinSmoothing, \.eyeBrightness, \.teethWhitening)
+            case .masks: take(\.brushes)
+            case .framing: take(\.crop, \.straighten, \.quarterTurns, \.isMirrored)
+            }
+        }
         return copy
+    }
+
+    // MARK: Turning
+
+    public var isTurned: Bool { quarterTurns != 0 || isMirrored }
+    /// Width and height trade places.
+    public var isOnItsSide: Bool { quarterTurns % 2 != 0 }
+
+    /// Turns the photo as it is seen now, together with its crop.
+    public mutating func turn(clockwise: Bool) {
+        quarterTurns = (quarterTurns + (clockwise == isMirrored ? 3 : 1)) % 4
+        let c = crop
+        guard c != .full else { return }
+        crop = clockwise ? UnitRect(x: 1 - c.y - c.height, y: c.x, width: c.height, height: c.width) : UnitRect(x: c.y, y: 1 - c.x - c.width, width: c.height, height: c.width)
+    }
+
+    public mutating func mirror() {
+        isMirrored.toggle()
+        straighten = -straighten
+        if crop != .full { crop.x = 1 - crop.x - crop.width }
+    }
+
+    /// Where a place of the original photo is after turning and mirroring.
+    public func turned(x: Double, y: Double) -> (x: Double, y: Double) {
+        var (x, y) = (x, y)
+        for _ in 0..<quarterTurns { (x, y) = (1 - y, x) }
+        return (isMirrored ? 1 - x : x, y)
+    }
+
+    public func turned(_ rect: UnitRect) -> UnitRect {
+        let a = turned(x: rect.x, y: rect.y), b = turned(x: rect.x + rect.width, y: rect.y + rect.height)
+        return UnitRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(a.x - b.x), height: abs(a.y - b.y))
+    }
+
+    /// The other way round: from the turned picture to the original photo.
+    public func original(x: Double, y: Double) -> (x: Double, y: Double) {
+        var (x, y) = (isMirrored ? 1 - x : x, y)
+        for _ in 0..<quarterTurns { (x, y) = (y, 1 - x) }
+        return (x, y)
     }
 }
 
@@ -97,6 +233,10 @@ extension Adjustments {
         try read(.skinSmoothing, \.skinSmoothing); try read(.eyeBrightness, \.eyeBrightness)
         try read(.teethWhitening, \.teethWhitening); try read(.spots, \.spots)
         try read(.keepsLensErrors, \.keepsLensErrors)
+        try read(.whites, \.whites); try read(.blacks, \.blacks); try read(.vibrance, \.vibrance); try read(.grading, \.grading)
+        try read(.sharpening, \.sharpening); try read(.noiseReduction, \.noiseReduction)
+        try read(.quarterTurns, \.quarterTurns); try read(.isMirrored, \.isMirrored); try read(.brushes, \.brushes)
+        quarterTurns = (quarterTurns % 4 + 4) % 4
         guard curve.count == Self.linearCurve.count, bands.count == HueBand.allCases.count else {
             throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Wrong number of curve points or color bands"))
         }

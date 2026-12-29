@@ -54,6 +54,8 @@ struct ProjectView: View {
             case .autoCull: AutoCullSheet()
             case .copyCard: CopyCardSheet()
             case .details: ProjectDetailsSheet()
+            case .pasteParts: PartsSheet(savesPreset: false)
+            case .savePreset: PartsSheet(savesPreset: true)
             }
         }
     }

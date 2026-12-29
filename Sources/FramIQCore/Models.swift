@@ -27,11 +27,14 @@ public struct Photo: Codable, Sendable, Hashable, Identifiable {
     public var height: Int
     /// Decoder that developed this RAW first. Pinned so a macOS update cannot change the look.
     public var rawDecoder: String?
+    /// The photo this one is a virtual copy of. Both use the same files.
+    public var copyOf: String?
 
     public init(id: String = UUID().uuidString, sourceID: String, rawPath: String? = nil, jpegPath: String? = nil,
                 capturedAt: Date? = nil, cameraMake: String? = nil, cameraModel: String? = nil, lens: String? = nil,
                 iso: Double? = nil, aperture: Double? = nil, shutter: Double? = nil, focalLength: Double? = nil,
-                width: Int = 0, height: Int = 0, rawDecoder: String? = nil) {
+                width: Int = 0, height: Int = 0, rawDecoder: String? = nil, copyOf: String? = nil) {
+        self.copyOf = copyOf
         self.id = id; self.sourceID = sourceID; self.rawPath = rawPath; self.jpegPath = jpegPath
         self.capturedAt = capturedAt; self.cameraMake = cameraMake; self.cameraModel = cameraModel; self.lens = lens
         self.iso = iso; self.aperture = aperture; self.shutter = shutter; self.focalLength = focalLength

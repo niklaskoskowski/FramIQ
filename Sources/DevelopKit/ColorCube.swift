@@ -3,6 +3,7 @@ import CoreImage.CIFilterBuiltins
 import Foundation
 import FramIQCore
 import simd
+import Synchronization
 
 public enum LUTError: LocalizedError {
     case notACube, oneDimensional, unsupportedSize(Int), wrongCount
@@ -93,6 +94,15 @@ public struct ColorCube: Sendable, Hashable {
         return "TITLE \"\(name)\"\nLUT_3D_SIZE \(size)\n"
             + table.map { String(format: "%.6f %.6f %.6f", locale: locale, $0.x, $0.y, $0.z) }.joined(separator: "\n") + "\n"
     }
+
+    /// Building a table takes longer than anything else while a slider moves, and unchanged ones are needed again and again.
+    static func cached(_ transform: ColorTransform) -> ColorCube {
+        if let known = cache.withLock({ $0.first { $0.transform == transform }?.cube }) { return known }
+        let cube = ColorCube(size: 33, transform.callAsFunction)
+        cache.withLock { $0.append((transform, cube)); if $0.count > 24 { $0.removeFirst() } }
+        return cube
+    }
+    private static let cache = Mutex<[(transform: ColorTransform, cube: ColorCube)]>([])
 
     var data: Data { table.withUnsafeBytes { Data($0) } }
 

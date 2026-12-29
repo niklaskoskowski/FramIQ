@@ -135,11 +135,7 @@ extension ProjectEngine {
         let strengths = Self.strengths(snapshot.faces[photoID] ?? [], people: snapshot.people)
         let key = "\(photoID)-\(longEdge)-\(a.hashValue)-\(strengths.hashValue)"
         if let known = finished.data(for: key) { return known }
-        guard let preview = previews.load(photoID, .preview) else { return nil }
-        let aids = try await aids(for: photoID, a, snapshot)
-        let lut = try a.lutID.flatMap { id in snapshot.luts.first { $0.id == id } }.map { PreparedLUT(try cube(for: $0), input: $0.input) }
-        let base = CIImage(cgImage: preview)
-        var image = Renderer.render(aids.retouched(base, a), a, lut: lut, mask: aids.mask)
+        guard var image = try await finished(photoID, a, longEdge: longEdge, snapshot) else { return nil }
         let scale = Double(longEdge) / max(image.extent.width, image.extent.height)
         if scale < 1 { image = image.applyingFilter("CILanczosScaleTransform", parameters: [kCIInputScaleKey: scale]) }
         image = image.cropped(to: image.extent.insetBy(dx: 0.01, dy: 0.01).integral)
@@ -150,5 +146,27 @@ extension ProjectEngine {
         guard CGImageDestinationFinalize(target) else { return nil }
         finished.keep(data as Data, for: key)
         return data as Data
+    }
+
+    private func finished(_ photoID: String, _ a: Adjustments, longEdge: Int, _ snapshot: ProjectStore.Snapshot) async throws -> CIImage? {
+        let aids = try await aids(for: photoID, a, snapshot)
+        let record = a.lutID.flatMap { id in snapshot.luts.first { $0.id == id } }
+        let lut = try record.map { PreparedLUT(try cube(for: $0), input: $0.input) }
+        // Edits of a RAW are made for the RAW, its camera JPEG would look different.
+        if !a.isNeutral, let photo = snapshot.photos.first(where: { $0.id == photoID }), photo.rawPath != nil, let source = snapshot.sources[photo.sourceID],
+           let opened = try? open(photo, source: source, longEdge: Double(max(longEdge, 512)), flat: lut.map { $0.input != .rec709 } ?? false) {
+            return opened.render(a, lut: lut, aids: aids)
+        }
+        let isSmall = longEdge <= PreviewStore.Size.thumbnail.rawValue && a.crop == .full
+        guard let preview = previews.load(photoID, isSmall ? .thumbnail : .preview) else { return nil }
+        return Renderer.render(aids.retouched(CIImage(cgImage: preview), a), a, lut: lut, mask: aids.mask)
+    }
+
+    /// Small picture of a photo as it looks after editing, for grids and lists.
+    public func editedThumbnail(_ photoID: String, _ a: Adjustments, _ snapshot: ProjectStore.Snapshot) async -> CGImage? {
+        guard let image = try? await finished(photoID, a, longEdge: PreviewStore.Size.thumbnail.rawValue, snapshot) else { return nil }
+        let scale = min(1, Double(PreviewStore.Size.thumbnail.rawValue) / max(image.extent.width, image.extent.height))
+        let small = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale), highQualityDownsample: true)
+        return Renderer.cgImage(small.cropped(to: small.extent.insetBy(dx: 0.01, dy: 0.01).integral))
     }
 }

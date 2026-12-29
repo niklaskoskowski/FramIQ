@@ -22,6 +22,9 @@ struct PhotoCanvas: NSViewRepresentable {
     var spots: [RetouchSpot] = []
     /// Clicks report the place in 0…1 image coordinates instead of zooming.
     var onPick: ((CGPoint) -> Void)?
+    /// Size of the brush relative to the long edge. Dragging paints instead of moving the photo.
+    var brush: Double?
+    var onPaint: ((CGPoint, _ phase: CanvasView.PaintPhase) -> Void)?
 
     func makeNSView(context: Context) -> CanvasView { CanvasView() }
     func updateNSView(_ view: CanvasView, context: Context) {
@@ -32,6 +35,8 @@ struct PhotoCanvas: NSViewRepresentable {
         view.spots = spots
         if (view.onPick == nil) != (onPick == nil) { view.window?.invalidateCursorRects(for: view) }
         view.onPick = onPick
+        view.brush = brush
+        view.onPaint = onPaint
         view.needsDisplay = true
     }
 }
@@ -43,7 +48,13 @@ final class CanvasView: MTKView, MTKViewDelegate {
     var onChange: (Viewport) -> Void = { _ in }
     var spots: [RetouchSpot] = []
     var onPick: ((CGPoint) -> Void)?
+    enum PaintPhase { case began, moved, ended }
+    var brush: Double? { didSet { if (brush == nil) != (oldValue == nil) { updateTrackingAreas() }; drawBrush() } }
+    var onPaint: ((CGPoint, PaintPhase) -> Void)?
+    private var mouse: CGPoint?
+    private let brushOutline = CAShapeLayer()
     private var hasDragged = false
+    private var start: CGPoint?
     private let circles = CAShapeLayer()
     private let queue: (any MTLCommandQueue)?
 
@@ -57,13 +68,15 @@ final class CanvasView: MTKView, MTKViewDelegate {
         enableSetNeedsDisplay = true
         colorPixelFormat = .bgra8Unorm
         colorspace = CGColorSpace(name: CGColorSpace.displayP3)
-        circles.fillColor = nil
-        circles.strokeColor = NSColor.white.cgColor
-        circles.lineWidth = 1.5
-        circles.shadowOpacity = 0.8
-        circles.shadowRadius = 1
-        circles.shadowOffset = .zero
-        layer?.addSublayer(circles)
+        for outline in [circles, brushOutline] {
+            outline.fillColor = nil
+            outline.strokeColor = NSColor.white.cgColor
+            outline.lineWidth = 1.5
+            outline.shadowOpacity = 0.8
+            outline.shadowRadius = 1
+            outline.shadowOffset = .zero
+            layer?.addSublayer(outline)
+        }
     }
     @available(*, unavailable) required init(coder: NSCoder) { fatalError() }
 
@@ -101,6 +114,30 @@ final class CanvasView: MTKView, MTKViewDelegate {
         circles.path = path
     }
 
+    private func drawBrush() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if let brush, let mouse, image != nil {
+            let radius = brush * max(frameOfImage.width, frameOfImage.height) / (window?.backingScaleFactor ?? 2)
+            brushOutline.path = CGPath(ellipseIn: CGRect(x: mouse.x - radius, y: mouse.y - radius, width: radius * 2, height: radius * 2), transform: nil)
+        } else { brushOutline.path = nil }
+        CATransaction.commit()
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        if brush != nil { addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)) }
+    }
+    override func mouseMoved(with event: NSEvent) { mouse = convert(event.locationInWindow, from: nil); drawBrush() }
+    override func mouseExited(with event: NSEvent) { mouse = nil; drawBrush() }
+
+    /// Place in 0…1 image coordinates. May lie outside, so strokes can run over the edge.
+    private func place(of event: NSEvent) -> CGPoint {
+        let frame = frameOfImage, point = convertToBacking(convert(event.locationInWindow, from: nil))
+        return CGPoint(x: (point.x - frame.minX) / max(frame.width, 1), y: 1 - (point.y - frame.minY) / max(frame.height, 1))
+    }
+
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) { needsDisplay = true }
 
     func draw(in view: MTKView) {
@@ -131,6 +168,7 @@ final class CanvasView: MTKView, MTKViewDelegate {
         viewport.center.x = min(max(viewport.center.x, 0), 1)
         viewport.center.y = min(max(viewport.center.y, 0), 1)
         needsDisplay = true
+        drawBrush()
         onChange(viewport)
     }
 
@@ -141,11 +179,16 @@ final class CanvasView: MTKView, MTKViewDelegate {
     }
 
     override func scrollWheel(with event: NSEvent) { pan(event.scrollingDeltaX, event.scrollingDeltaY) }
-    override func mouseDragged(with event: NSEvent) { hasDragged = true; pan(event.deltaX, event.deltaY) }
+    override func mouseDragged(with event: NSEvent) {
+        // A click is rarely perfectly still.
+        if let start, hypot(event.locationInWindow.x - start.x, event.locationInWindow.y - start.y) > 3 { hasDragged = true }
+        if let onPaint { mouseMoved(with: event); onPaint(place(of: event), .moved) } else { pan(event.deltaX, event.deltaY) }
+    }
 
     override func mouseUp(with event: NSEvent) {
-        let frame = frameOfImage, point = convertToBacking(convert(event.locationInWindow, from: nil))
-        if let onPick, !hasDragged, frame.contains(point) { onPick(CGPoint(x: (point.x - frame.minX) / frame.width, y: 1 - (point.y - frame.minY) / frame.height)) }
+        if let onPaint { onPaint(place(of: event), .ended); return }
+        let place = place(of: event)
+        if let onPick, !hasDragged, (0...1).contains(place.x), (0...1).contains(place.y) { onPick(place) }
     }
 
     override func resetCursorRects() { if onPick != nil { addCursorRect(bounds, cursor: .crosshair) } }
@@ -157,6 +200,8 @@ final class CanvasView: MTKView, MTKViewDelegate {
 
     override func mouseDown(with event: NSEvent) {
         hasDragged = false
+        start = event.locationInWindow
+        if let onPaint { onPaint(place(of: event), .began); return }
         guard onPick == nil, event.clickCount == 2, let size = image?.extent.size else { return }
         if viewport.isZoomed { change { $0 = Viewport() }; return }
         let point = convertToBacking(convert(event.locationInWindow, from: nil)), scale = fitScale

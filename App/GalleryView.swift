@@ -83,6 +83,9 @@ struct GalleryView: View {
                     HStack {
                         if let color = decision.color { ColorDot(label: color) }
                         if decision.stars > 0 { Label("\(decision.stars)", systemImage: "star.fill").foregroundStyle(.white).shadow(radius: 2) }
+                        if model.photos[id]?.copyOf != nil {
+                            Image(systemName: "square.on.square.fill").foregroundStyle(.white).shadow(radius: 2).help("Virtuelle Kopie").accessibilityLabel("Virtuelle Kopie")
+                        }
                         Spacer()
                         if let warning = model.warnings[id], decision.verdict != .reject {
                             Image(systemName: "exclamationmark.triangle.fill").symbolRenderingMode(.palette).foregroundStyle(.black, .yellow)
@@ -112,6 +115,13 @@ struct GalleryView: View {
                 Divider()
                 Button("Keine") { model.mark(nil, for: targets) }
             }
+            Divider()
+            if !model.presets.isEmpty { Menu("Vorgabe anwenden") { ForEach(model.presets) { preset in Button(preset.name) { model.apply(preset, to: targets) } } } }
+            Button("Nach links drehen") { model.turn(targets, clockwise: false) }
+            Button("Nach rechts drehen") { model.turn(targets, clockwise: true) }
+            Divider()
+            Button("Virtuelle Kopie anlegen") { model.addCopies(of: targets) }
+            if targets.contains(where: { model.photos[$0]?.copyOf != nil }) { Button("Virtuelle Kopie löschen …") { model.removeCopies(targets) } }
         }
     }
 

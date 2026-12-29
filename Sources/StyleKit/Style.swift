@@ -67,7 +67,11 @@ public struct Style: Codable, Sendable {
     mutating func learn() {
         // Files from other versions may not fit.
         let length = examples.values.map(\.embedding.count).max() ?? 0
-        examples = examples.filter { $0.value.embedding.count == length && $0.value.change.count == Self.paths.count + Self.curveCount + Self.bandCount }
+        examples = examples.compactMapValues { example in
+            var example = example
+            example.change = Self.completed(example.change)
+            return example.embedding.count == length && example.change.count == Self.sliderCount ? example : nil
+        }
         let all = sorted
         (model, result) = (nil, nil)
         let shoots = Set(all.map(\.shoot)).sorted()
@@ -123,14 +127,31 @@ public struct Style: Codable, Sendable {
     }
     private static let curveCount = Adjustments.linearCurve.count
     private static let bandCount = HueBand.allCases.count * 3
+    private static var firstSliderCount: Int { paths.count + curveCount + bandCount }
+    /// Came later and therefore stand at the end.
+    private static var newerPaths: [(path: WritableKeyPath<Adjustments, Double>, scale: Double, limit: ClosedRange<Double>)] {
+        [(\.whites, 50, -100...100), (\.blacks, 50, -100...100), (\.vibrance, 50, -100...100), (\.sharpening, 60, 0...100), (\.noiseReduction, 60, 0...100)]
+    }
+    private static var tones: [WritableKeyPath<Grading, ToneColor>] { [\.shadows, \.midtones, \.highlights] }
+    private static var sliderCount: Int { firstSliderCount + newerPaths.count + tones.count * 3 }
+    /// What was learned before the newer sliders existed did not use them.
+    private static func completed(_ change: [Double]) -> [Double] {
+        change.count == firstSliderCount ? change + [Double](repeating: 0, count: sliderCount - firstSliderCount) : change
+    }
 
     private static func sliders(_ a: Adjustments) -> [Double] {
         paths.map { a[keyPath: $0.path] / $0.scale } + zip(a.curve, Adjustments.linearCurve).map { ($0 - $1) / 0.15 }
-            + a.bands.flatMap { [$0.hue / 60, $0.saturation / 60, $0.luminance / 60] }
+            + a.bands.flatMap { [$0.hue / 60, $0.saturation / 60, $0.luminance / 60] } + newerPaths.map { a[keyPath: $0.path] / $0.scale }
+            // A hue is a direction. As two numbers, 359° and 1° are close to each other.
+            + tones.flatMap { path -> [Double] in
+                let tone = a.grading[keyPath: path], angle = tone.hue * .pi / 180
+                return [tone.strength / 60 * cos(angle), tone.strength / 60 * sin(angle), tone.luminance / 60]
+            }
     }
 
     static func adjustments(_ base: Adjustments, adding change: [Double]) -> Adjustments {
-        guard change.count == paths.count + curveCount + bandCount else { return base }
+        let change = completed(change)
+        guard change.count == sliderCount else { return base }
         var result = base
         func limited(_ value: Double, _ range: ClosedRange<Double>) -> Double { min(max(value, range.lowerBound), range.upperBound) }
         for (i, slider) in paths.enumerated() {
@@ -146,6 +167,15 @@ public struct Style: Codable, Sendable {
             result.bands[i].hue = limited(base.bands[i].hue + change[start] * 60, -100...100).rounded()
             result.bands[i].saturation = limited(base.bands[i].saturation + change[start + 1] * 60, -100...100).rounded()
             result.bands[i].luminance = limited(base.bands[i].luminance + change[start + 2] * 60, -100...100).rounded()
+        }
+        for (i, slider) in newerPaths.enumerated() {
+            result[keyPath: slider.path] = limited(base[keyPath: slider.path] + change[firstSliderCount + i] * slider.scale, slider.limit).rounded()
+        }
+        for (i, path) in tones.enumerated() {
+            let start = firstSliderCount + newerPaths.count + i * 3, x = change[start], y = change[start + 1], strength = limited(hypot(x, y) * 60, 0...100).rounded()
+            guard strength > 0 || abs(change[start + 2]) > 0.01 else { continue }
+            let hue = atan2(y, x) * 180 / .pi
+            result.grading[keyPath: path] = ToneColor(hue: strength > 0 ? (hue < 0 ? hue + 360 : hue).rounded() : 0, strength: strength, luminance: limited(change[start + 2] * 60, -100...100).rounded())
         }
         return result
     }

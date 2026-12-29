@@ -64,7 +64,7 @@ private struct CullPhoto: View {
 
     var body: some View {
         @Bindable var model = model
-        PhotoCanvas(image: styled(full ?? image), pixelWidth: Double(photo.width), viewport: $model.viewport)
+        PhotoCanvas(image: styled(full ?? image), pixelWidth: Double(model.edit(photo.id).adjustments.isOnItsSide ? photo.height : photo.width), viewport: $model.viewport)
             .overlay(alignment: .topLeading) {
                 if isComparing, let symbol = model.decision(photo.id).verdict.symbol {
                     Image(systemName: symbol).font(.title2).symbolRenderingMode(.palette)

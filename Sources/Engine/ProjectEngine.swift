@@ -149,8 +149,15 @@ public final class ProjectEngine: Sendable {
 
     public func regroup(settings: GroupingSettings = .init()) throws {
         let snapshot = try store.snapshot(), embeddings = try store.embeddings()
-        let items = snapshot.photos.map { GroupingItem(photo: $0, scores: snapshot.scores[$0.id], embedding: embeddings[$0.id]) }
-        try store.replaceGroups(Grouping.groups(for: items, shifts: shifts(for: Grouping.panCandidates(in: items, settings: settings)), settings: settings))
+        let items = snapshot.photos.filter { $0.copyOf == nil }.map { GroupingItem(photo: $0, scores: snapshot.scores[$0.id], embedding: embeddings[$0.id]) }
+        let copies = Dictionary(grouping: snapshot.photos.filter { $0.copyOf != nil }, by: { $0.copyOf ?? "" }).mapValues { $0.map(\.id) }
+        let groups = Grouping.groups(for: items, shifts: shifts(for: Grouping.panCandidates(in: items, settings: settings)), settings: settings)
+        // Copies stay next to their photo.
+        try store.replaceGroups(copies.isEmpty ? groups : groups.map { group in
+            var group = group
+            group.photoIDs = group.photoIDs.flatMap { [$0] + (copies[$0] ?? []) }
+            return group
+        })
     }
 
     /// Measures how far the view moved between neighboring photos, to recognize panoramas.
@@ -195,6 +202,8 @@ public final class ProjectEngine: Sendable {
         public let developed: DevelopedImage
         public let look: CameraLook?
         private func base(_ adjustments: Adjustments) -> CIImage { adjustments.keepsLensErrors ? developed.uncorrected ?? developed.image : developed.image }
+        /// The photo before any edit, for the white balance and for painted areas.
+        public func unedited(_ adjustments: Adjustments) -> CIImage { base(adjustments) }
         public func render(_ adjustments: Adjustments, lut: PreparedLUT?, aids: RenderAids = .none, applyCrop: Bool = true) -> CIImage {
             Renderer.render(aids.retouched(base(adjustments), adjustments), adjustments, look: look, lut: lut, mask: aids.mask, applyCrop: applyCrop)
         }
@@ -264,6 +273,26 @@ public final class ProjectEngine: Sendable {
         return record
     }
 
+    /// Makes sure the project has the LUT of a preset. Returns its ID in this project.
+    public func addLUT(of preset: Preset) throws -> String? {
+        guard let lut = preset.lut else { return nil }
+        if try store.snapshot().luts.contains(where: { $0.id == lut.record.id }) { return lut.record.id }
+        _ = try ColorCube(text: lut.cube)
+        var record = lut.record
+        record.fileName = "\(UUID().uuidString).cube"
+        try lut.cube.write(to: store.lutsURL.appending(path: record.fileName), atomically: true, encoding: .utf8)
+        try store.add(record)
+        return record.id
+    }
+
+    public func preset(named name: String, parts: Set<AdjustmentPart>, from adjustments: Adjustments) throws -> Preset {
+        var preset = Preset(name: name, parts: parts, adjustments: adjustments)
+        if let id = preset.adjustments.lutID, let record = try store.snapshot().luts.first(where: { $0.id == id }) {
+            preset.lut = .init(record: record, cube: try String(contentsOf: store.lutsURL.appending(path: record.fileName), encoding: .utf8))
+        } else { preset.adjustments.lutID = nil }
+        return preset
+    }
+
     public func cube(for lut: LUTRecord) throws -> ColorCube { try ColorCube(contentsOf: store.lutsURL.appending(path: lut.fileName)) }
 
     // MARK: Export
@@ -289,11 +318,11 @@ public final class ProjectEngine: Sendable {
                     let original = source.url.appending(path: photo.primaryPath)
                     let name = settings.name(for: photo, number: item.number)
                     try Exporter.write(opened.render(adjustments, lut: lut, aids: aids), original: original, name: name, to: folder, settings: settings, caption: caption)
-                    let size = opened.developed.image.extent
+                    let size = opened.developed.image.extent, width = adjustments.isOnItsSide ? size.height : size.width, height = adjustments.isOnItsSide ? size.width : size.height
+                    let scores = snapshot.scores[photo.id], focus = adjustments.turned(x: scores?.focusX ?? 0.5, y: scores?.focusY ?? 0.5)
                     for crop in settings.socialCrops {
                         var framed = adjustments
-                        framed.crop = crop.rect(width: Int(size.width), height: Int(size.height), focusX: snapshot.scores[photo.id]?.focusX ?? 0.5,
-                                                focusY: snapshot.scores[photo.id]?.focusY ?? 0.5, within: adjustments.crop)
+                        framed.crop = crop.rect(width: Int(width), height: Int(height), focusX: focus.x, focusY: focus.y, within: adjustments.crop)
                         try Exporter.write(opened.render(framed, lut: lut, aids: aids), original: original,
                                            name: name + "_" + crop.rawValue.replacing(":", with: "x"), to: folder, settings: settings, caption: caption)
                     }
@@ -307,8 +336,10 @@ public final class ProjectEngine: Sendable {
     /// Copies the untouched originals of a selection, confirmed by checksum.
     public func copyOriginals(_ photoIDs: [String], to folder: URL, progress: @escaping @Sendable (Int) -> Void = { _ in }) async throws -> [ExportFailure] {
         let snapshot = try store.snapshot(), wanted = Set(photoIDs)
-        var failures: [ExportFailure] = []
+        var failures: [ExportFailure] = [], copied = Set<String>()
         for (index, photo) in snapshot.photos.filter({ wanted.contains($0.id) }).enumerated() {
+            // A photo and its virtual copies share one file.
+            guard copied.insert(photo.copyOf ?? photo.id).inserted else { continue }
             if Task.isCancelled { break }
             guard let source = snapshot.sources[photo.sourceID] else { continue }
             for path in [photo.rawPath, photo.jpegPath].compactMap(\.self) {
@@ -320,20 +351,45 @@ public final class ProjectEngine: Sendable {
         return failures
     }
 
+    private func removeOwnFiles(of photoID: String) {
+        for size in PreviewStore.Size.allCases { try? FileManager.default.removeItem(at: previews.url(photoID, size)) }
+        try? FileManager.default.removeItem(at: store.masksURL.appending(path: "\(photoID).png"))
+    }
+
+    /// Second versions of photos, each with its own edit. The files on disk exist only once.
+    public func addCopies(of photoIDs: [String]) throws -> [Photo] {
+        let copies = try store.addCopies(of: photoIDs)
+        for (id, copy) in zip(photoIDs, copies) {
+            for size in PreviewStore.Size.allCases { try? FileManager.default.copyItem(at: previews.url(id, size), to: previews.url(copy.id, size)) }
+        }
+        return copies
+    }
+
+    /// Removes virtual copies from the project. Originals are never touched.
+    public func removeCopies(_ photoIDs: [String]) throws {
+        let wanted = Set(photoIDs), copies = try store.snapshot().photos.filter { wanted.contains($0.id) && $0.copyOf != nil }.map(\.id)
+        try store.remove(photoIDs: copies)
+        copies.forEach(removeOwnFiles)
+    }
+
     /// Moves originals to the Trash. Photos whose files could not be moved stay in the project.
     public func trash(_ photoIDs: [String]) throws -> [ExportFailure] {
         let snapshot = try store.snapshot(), wanted = Set(photoIDs)
         var gone: [String] = [], failures: [ExportFailure] = []
         for photo in snapshot.photos where wanted.contains(photo.id) {
             guard let source = snapshot.sources[photo.sourceID] else { continue }
+            // The files belong to the original. They stay as long as one version of the photo is still wanted.
+            if photo.copyOf == nil, snapshot.photos.contains(where: { $0.copyOf == photo.id && !wanted.contains($0.id) }) {
+                failures.append(ExportFailure(photoID: photo.id, message: "Eine virtuelle Kopie braucht die Datei noch."))
+                continue
+            }
             do {
-                for path in [photo.rawPath, photo.jpegPath].compactMap(\.self) {
+                if photo.copyOf == nil { for path in [photo.rawPath, photo.jpegPath].compactMap(\.self) {
                     let file = source.url.appending(path: path)
                     if FileManager.default.fileExists(atPath: file.path) { try FileManager.default.trashItem(at: file, resultingItemURL: nil) }
-                }
+                } }
                 gone.append(photo.id)
-                for size in PreviewStore.Size.allCases { try? FileManager.default.removeItem(at: previews.url(photo.id, size)) }
-                try? FileManager.default.removeItem(at: store.masksURL.appending(path: "\(photo.id).png"))
+                removeOwnFiles(of: photo.id)
             } catch { failures.append(ExportFailure(photoID: photo.id, message: error.localizedDescription)) }
         }
         try store.remove(photoIDs: gone)

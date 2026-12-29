@@ -98,6 +98,45 @@ extension LUTInput {
     }
 }
 
+extension AdjustmentPart {
+    var title: String {
+        switch self {
+        case .light: "Licht"
+        case .whiteBalance: "Weißabgleich"
+        case .color: "Farbe"
+        case .detail: "Schärfe und Rauschen"
+        case .look: "LUT und Look der Kamera"
+        case .effects: "Vignette und Körnung"
+        case .subject: "Motiv und Hintergrund"
+        case .retouch: "Retusche"
+        case .masks: "Gemalte Masken"
+        case .framing: "Zuschnitt und Drehung"
+        }
+    }
+    var contents: String {
+        switch self {
+        case .light: "Belichtung, Kontrast, Lichter, Tiefen, Weiß, Schwarz und Tonkurve"
+        case .whiteBalance: "Temperatur und Tönung"
+        case .color: "Dynamik, Sättigung, einzelne Farben und Farben für Tiefen, Mitten und Lichter"
+        case .retouch: "Haut, Augen und Zähne, ohne einzelne Flecken"
+        default: title
+        }
+    }
+}
+
+extension WhiteBalance.Light {
+    var title: String {
+        switch self {
+        case .tungsten: "Kunstlicht"
+        case .fluorescent: "Leuchtstoffröhre"
+        case .daylight: "Tageslicht"
+        case .flash: "Blitz"
+        case .cloudy: "Bewölkt"
+        case .shade: "Schatten"
+        }
+    }
+}
+
 extension HueBand {
     var title: String {
         switch self {

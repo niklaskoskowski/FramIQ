@@ -13,26 +13,28 @@ public enum Renderer {
         return CIContext(mtlDevice: device, options: options)
     }()
 
-    /// Order: RAW → framing → exposure and white balance → camera look → sliders → LUT → subject and background → vignette and grain.
+    /// Order: RAW → noise and sharpness → framing → exposure and white balance → camera look → sliders → LUT → subject and background → painted areas → vignette and grain.
     /// - Parameter mask: white where the subject is, any size.
     public static func render(_ base: CIImage, _ a: Adjustments, look: CameraLook? = nil, lut: PreparedLUT? = nil, mask: CIImage? = nil, applyCrop: Bool = true) -> CIImage {
-        var image = frame(base, a, applyCrop: applyCrop)
+        var image = frame(Detail.apply(to: base, sharpening: a.sharpening, noiseReduction: a.noiseReduction), a, applyCrop: applyCrop)
         let extent = image.extent
-        if a.exposure != 0 || a.temperature != 0 || a.tint != 0 {
-            let gain = LinearGain(a)
-            image = image.applyingFilter("CIColorMatrix", parameters: [
-                "inputRVector": CIVector(x: gain.red, y: 0, z: 0), "inputGVector": CIVector(x: 0, y: gain.green, z: 0),
-                "inputBVector": CIVector(x: 0, y: 0, z: gain.blue),
-            ])
-        }
-        let displayP3 = CGColorSpace(name: CGColorSpace.displayP3)!
+        image = exposed(image, a)
         if a.useCameraLook, let look, look.isReliable { image = look.cube.apply(to: image, in: displayP3) }
-        let transform = ColorTransform(a)
-        if !transform.isIdentity { image = ColorCube(size: 33, transform.callAsFunction).apply(to: image, in: displayP3) }
+        image = toned(image, a)
         if let lut { image = lut.apply(to: image, strength: a.lutStrength) }
         if a.needsMask, let mask, !mask.extent.isEmpty {
             let fitted = mask.transformed(by: CGAffineTransform(scaleX: base.extent.width / mask.extent.width, y: base.extent.height / mask.extent.height))
             image = separated(image, a, mask: frame(fitted, a, applyCrop: applyCrop), extent: extent)
+        }
+        for brush in a.brushes where brush.hasEffect {
+            guard let mask = Self.mask(of: brush, for: base, a, applyCrop: applyCrop) else { continue }
+            var own = Adjustments()
+            (own.exposure, own.temperature, own.contrast, own.saturation) = (brush.exposure, brush.temperature, brush.contrast, brush.saturation)
+            let blend = CIFilter.blendWithMask()
+            blend.inputImage = toned(exposed(image, own), own)
+            blend.backgroundImage = image
+            blend.maskImage = mask
+            image = blend.outputImage ?? image
         }
         if a.vignette != 0 {
             let vignette = CIFilter.vignetteEffect()
@@ -46,6 +48,47 @@ public enum Renderer {
         if a.grain > 0 { image = grained(image, amount: a.grain / 100, extent: extent) }
         return image.cropped(to: extent)
     }
+
+    private static let displayP3 = CGColorSpace(name: CGColorSpace.displayP3)!
+
+    private static func exposed(_ image: CIImage, _ a: Adjustments) -> CIImage {
+        guard a.exposure != 0 || a.temperature != 0 || a.tint != 0 else { return image }
+        let gain = LinearGain(a)
+        return image.applyingFilter("CIColorMatrix", parameters: [
+            "inputRVector": CIVector(x: gain.red, y: 0, z: 0), "inputGVector": CIVector(x: 0, y: gain.green, z: 0),
+            "inputBVector": CIVector(x: 0, y: 0, z: gain.blue),
+        ])
+    }
+
+    private static func toned(_ image: CIImage, _ a: Adjustments) -> CIImage {
+        let transform = ColorTransform(a)
+        return transform.isIdentity ? image : ColorCube.cached(transform).apply(to: image, in: displayP3)
+    }
+
+    /// White where a painted area applies, framed like the finished picture.
+    private static func mask(of brush: BrushMask, for base: CIImage, _ a: Adjustments, applyCrop: Bool) -> CIImage? {
+        guard let painted = BrushRaster.image(for: brush.strokes, width: base.extent.width, height: base.extent.height) else { return nil }
+        var mask = CIImage(cgImage: painted, options: [.colorSpace: NSNull()])
+        if brush.isInverted {
+            mask = mask.applyingFilter("CIColorMatrix", parameters: ["inputRVector": CIVector(x: -1, y: 0, z: 0), "inputGVector": CIVector(x: 0, y: -1, z: 0),
+                                                                     "inputBVector": CIVector(x: 0, y: 0, z: -1), "inputBiasVector": CIVector(x: 1, y: 1, z: 1, w: 0)])
+        }
+        return frame(mask.transformed(by: CGAffineTransform(scaleX: base.extent.width / mask.extent.width, y: base.extent.height / mask.extent.height)), a, applyCrop: applyCrop)
+    }
+
+    /// Tints a painted area red, to see where it is.
+    public static func showing(_ brush: BrushMask, on image: CIImage, base: CIImage, _ a: Adjustments, applyCrop: Bool = true) -> CIImage {
+        guard let mask = mask(of: brush, for: base, a, applyCrop: applyCrop) else { return image }
+        let blend = CIFilter.blendWithMask()
+        let red = CIImage(color: CIColor(red: 0.9, green: 0.05, blue: 0.05, alpha: 0.5)).cropped(to: image.extent)
+        blend.inputImage = red.composited(over: image)
+        blend.backgroundImage = image
+        blend.maskImage = mask
+        return blend.outputImage ?? image
+    }
+
+    /// Paints areas without detail: red where a channel is fully bright, blue where one is fully dark.
+    public static func showingClipping(_ image: CIImage) -> CIImage { Detail.clipping(image) }
 
     private static func separated(_ image: CIImage, _ a: Adjustments, mask: CIImage, extent: CGRect) -> CIImage {
         func brightened(_ image: CIImage, _ stops: Double) -> CIImage {
@@ -77,6 +120,11 @@ public enum Renderer {
 
     static func frame(_ image: CIImage, _ a: Adjustments, applyCrop: Bool) -> CIImage {
         var image = image
+        if a.isTurned {
+            image = image.oriented([.up, .right, .down, .left][a.quarterTurns])
+            if a.isMirrored { image = image.oriented(.upMirrored) }
+            image = image.transformed(by: CGAffineTransform(translationX: -image.extent.minX, y: -image.extent.minY))
+        }
         let e = image.extent
         if a.straighten != 0 {
             let angle = -a.straighten * .pi / 180

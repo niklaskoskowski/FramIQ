@@ -7,6 +7,8 @@ struct AppCommands: Commands {
     /// Plain keys must not fire while a sheet, an alert or a text field is in use.
     private var canUseKeys: Bool { model.photoID != nil && (model.mode == .cull || model.mode == .edit) && !model.isSearching && model.sheet == nil && model.alert == nil }
 
+    private var current: Set<String> { model.photoID.map { [$0] } ?? [] }
+
     var body: some Commands {
         CommandGroup(after: .appInfo) {
             Button("Nach Updates suchen …") { Task { await model.checkForUpdates() } }.disabled(model.isUpdating)
@@ -76,7 +78,15 @@ struct AppCommands: Commands {
             Group {
                 Button("Look kopieren") { model.copyLook() }.keyboardShortcut("c", modifiers: [.command, .shift])
                 Button("Look einfügen") { model.pasteLook() }.keyboardShortcut("v", modifiers: [.command, .shift]).disabled(model.copiedLook == nil)
+                Button("Ausgewählte Einstellungen einfügen …") { model.sheet = .pasteParts }.disabled(model.copiedLook == nil)
                 Button("Look auf ganze Gruppe anwenden") { model.applyLookToGroup() }
+                Divider()
+                Button("Nach links drehen") { model.turn(current, clockwise: false) }.keyboardShortcut("[", modifiers: .command)
+                Button("Nach rechts drehen") { model.turn(current, clockwise: true) }.keyboardShortcut("]", modifiers: .command)
+                Button("Spiegeln") { model.mirror(current) }
+                Divider()
+                Button("Virtuelle Kopie anlegen") { model.addCopies(of: current) }.keyboardShortcut("d")
+                Button("Virtuelle Kopie löschen …") { model.removeCopies(current) }.disabled(model.photo?.copyOf == nil)
             }
             .disabled(model.photoID == nil)
         }
@@ -88,10 +98,13 @@ extension AppModel {
     func toggleLoupe() {
         guard !viewport.isZoomed, let photoID else { viewport = Viewport(); return }
         let scores = data.scores[photoID]
-        if let subject = subjects[photoID] ?? nil { show(subject) }
-        else { viewport = Viewport(scale: .actualPixels, center: CGPoint(x: scores?.focusX ?? 0.5, y: scores?.focusY ?? 0.5)) }
+        show(subjects[photoID].flatMap(\.self) ?? UnitRect(x: scores?.focusX ?? 0.5, y: scores?.focusY ?? 0.5, width: 0, height: 0))
     }
-    func show(_ subject: UnitRect) { viewport = Viewport(scale: .actualPixels, center: CGPoint(x: subject.midX, y: subject.midY)) }
+    /// - Parameter subject: where it is in the photo as it was taken.
+    func show(_ subject: UnitRect) {
+        let subject = photoID.map { edit($0).adjustments.turned(subject) } ?? subject
+        viewport = Viewport(scale: .actualPixels, center: CGPoint(x: subject.midX, y: subject.midY))
+    }
     static let comparisons = [1, 2, 4, 9, 16]
     func cycleComparison() { compareCount = Self.comparisons.first { $0 > compareCount } ?? 1 }
 }

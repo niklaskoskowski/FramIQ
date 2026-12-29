@@ -184,6 +184,76 @@ import Testing
         #expect(try VerifiedCopy.copy(other, to: main).lastPathComponent == "DEMO0001-2.JPG")
     }
 
+    // MARK: Virtual copies
+
+    @Test func copiesHaveTheirOwnEditButShareTheFile() async throws {
+        let engine = ProjectEngine(store: try .create(at: project))
+        try engine.addFolder(photos)
+        try await engine.process(mode: .maximum)
+        let before = try engine.store.snapshot(), id = try #require(before.groups.first { $0.kind == .burst && $0.photoIDs.count > 1 }?.photoIDs.first)
+        try engine.store.apply("Look", decisions: [Decision(photoID: id, verdict: .reject, byUser: true)], edits: [Edit(photoID: id, adjustments: { var a = Adjustments(); a.contrast = 20; return a }())])
+        let copy = try #require(engine.addCopies(of: [id]).first)
+        var after = try engine.store.snapshot()
+        #expect(after.photos.count == before.photos.count + 1 && copy.copyOf == id && copy.primaryPath == before.photos.first { $0.id == id }?.primaryPath)
+        #expect(after.edits[copy.id]?.adjustments.contrast == 20 && after.decisions[copy.id]?.verdict == .keep)
+        #expect(after.scores[copy.id]?.aesthetics == after.scores[id]?.aesthetics && after.faces[copy.id]?.count == after.faces[id]?.count)
+        #expect(engine.previews.load(copy.id, .thumbnail) != nil)
+        // Next to its photo in every group, but without a say in the selection.
+        #expect(after.groups.filter { $0.photoIDs.contains(id) }.allSatisfy { $0.photoIDs[$0.photoIDs.firstIndex(of: id)! + 1] == copy.id })
+        #expect(after.ownGroups.map(\.photoIDs) == before.groups.map(\.photoIDs))
+        // Reading the folder again or grouping again changes nothing.
+        #expect(try engine.addFolder(photos) == 0)
+        try engine.regroup()
+        after = try engine.store.snapshot()
+        #expect(after.ownGroups.map(\.photoIDs) == before.groups.map(\.photoIDs) && after.groups.contains { $0.photoIDs.contains(copy.id) })
+
+        // The original's file stays while the copy needs it, and removing the copy never touches it.
+        let file = photos.appending(path: copy.primaryPath)
+        #expect(try engine.trash([id]).count == 1 && FileManager.default.fileExists(atPath: file.path))
+        #expect(try engine.trash([copy.id]).isEmpty && FileManager.default.fileExists(atPath: file.path))
+        let again = try #require(engine.addCopies(of: [id]).first), second = try #require(engine.addCopies(of: [again.id]).first)
+        #expect(second.copyOf == id)
+        try engine.removeCopies([again.id, second.id, id])
+        after = try engine.store.snapshot()
+        #expect(after.photos.map(\.id).sorted() == before.photos.map(\.id).sorted() && FileManager.default.fileExists(atPath: file.path))
+        // What happened to other photos can still be undone.
+        #expect(after.undoLabel == "Look")
+    }
+
+    @Test func copiesSurviveTheProjectFileAndExportOnce() async throws {
+        let engine = ProjectEngine(store: try .create(at: project)), file = folder.appending(path: "Test.iq")
+        try engine.addFolder(photos)
+        let id = try #require(engine.store.snapshot().photos.first { $0.rawPath == nil }?.id), copy = try #require(engine.addCopies(of: [id]).first)
+        var edit = Edit(photoID: copy.id); edit.adjustments.turn(clockwise: true)
+        try engine.store.apply("Drehen", edits: [edit])
+        try engine.saveProjectFile(to: file)
+        let restored = try ProjectEngine.restore(ProjectFile(contentsOf: file), from: file, to: folder.appending(path: "Copy.framiq")).store.snapshot()
+        #expect(restored.photos.first { $0.id == copy.id }?.copyOf == id && restored.edits[copy.id]?.adjustments.quarterTurns == 1)
+
+        let out = folder.appending(path: "out"), originals = folder.appending(path: "originals")
+        #expect(try await engine.export([id, copy.id], to: out, settings: ExportSettings(), mode: .maximum).isEmpty)
+        let sizes = try FileManager.default.contentsOfDirectory(at: out, includingPropertiesForKeys: nil).sorted { $0.path < $1.path }.compactMap { CGImageSourceCreateWithURL($0 as CFURL, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) } }
+        #expect(sizes.count == 2 && Set(sizes.map { $0.width > $0.height }) == [true, false])
+        #expect(try await engine.copyOriginals([id, copy.id], to: originals).isEmpty)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: originals.path).count == 1)
+    }
+
+    @Test func presetsBringTheirLUT() throws {
+        let engine = ProjectEngine(store: try .create(at: project)), cube = folder.appending(path: "Warm.cube")
+        try "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n".write(to: cube, atomically: true, encoding: .utf8)
+        let lut = try engine.importLUT(cube, input: .rec709)
+        var a = Adjustments(); a.lutID = lut.id; a.vibrance = 30; a.exposure = 1
+        let store = PresetStore(folder: folder.appending(path: "Presets"))
+        try store.save([try engine.preset(named: "Warm", parts: [.look, .color], from: a)])
+        let preset = try #require(store.load().first)
+        #expect(preset.adjustments.vibrance == 30 && preset.adjustments.exposure == 0)
+        let other = ProjectEngine(store: try .create(at: folder.appending(path: "Other.framiq")))
+        #expect(try other.addLUT(of: preset) == lut.id && other.addLUT(of: preset) == lut.id)
+        let added = try #require(other.store.snapshot().luts.first)
+        _ = try other.cube(for: added)
+        #expect(try other.store.snapshot().luts.count == 1)
+    }
+
     // MARK: Project file
 
     private func json(_ url: URL) throws -> [String: Any] {

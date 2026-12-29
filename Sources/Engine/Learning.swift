@@ -5,7 +5,7 @@ extension ProjectEngine {
     /// What the user's own decisions in this project say about their taste.
     public func tasteSeries() throws -> [Taste.Series] {
         let snapshot = try store.snapshot()
-        return snapshot.groups.filter { $0.kind == .burst && $0.photoIDs.count > 1 }.compactMap { group in
+        return snapshot.ownGroups.filter { $0.kind == .burst && $0.photoIDs.count > 1 }.compactMap { group in
             Taste.Series(id: group.photoIDs[0], photos: group.photoIDs.compactMap { id in
                 snapshot.scores[id].map { ($0, snapshot.decisions[id] ?? Decision(photoID: id)) }
             })
@@ -43,6 +43,7 @@ extension ProjectEngine {
             var a = edit.adjustments
             (a.exposure, a.temperature, a.tint, a.contrast, a.highlights, a.shadows, a.saturation) = (own.exposure, own.temperature, own.tint, own.contrast, own.highlights, own.shadows, own.saturation)
             (a.curve, a.bands, a.grain, a.vignette) = (own.curve, own.bands, own.grain, own.vignette)
+            (a.whites, a.blacks, a.vibrance, a.sharpening, a.noiseReduction, a.grading) = (own.whites, own.blacks, own.vibrance, own.sharpening, own.noiseReduction, own.grading)
             edit.adjustments = a
             return edit
         }

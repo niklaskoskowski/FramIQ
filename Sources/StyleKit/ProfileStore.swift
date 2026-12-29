@@ -1,4 +1,5 @@
 import Foundation
+import FramIQCore
 
 /// What was learned belongs to the user, not to a project, and stays on this Mac unless they save it to a file.
 public struct ProfileStore: Sendable {
@@ -21,5 +22,18 @@ public struct ProfileStore: Sendable {
     private func write(_ value: some Encodable, to url: URL) throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         try JSONEncoder().encode(value).write(to: url, options: .atomic)
+    }
+}
+
+/// Saved adjustments, one file for all projects.
+public struct PresetStore: Sendable {
+    private let file: URL
+    public static let standard = PresetStore(folder: URL.applicationSupportDirectory.appending(path: "FramIQ", directoryHint: .isDirectory))
+    public init(folder: URL) { file = folder.appending(path: "presets.json") }
+
+    public func load() -> [Preset] { (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode([Preset].self, from: $0) } ?? [] }
+    public func save(_ presets: [Preset]) throws {
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(presets.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }).write(to: file, options: .atomic)
     }
 }

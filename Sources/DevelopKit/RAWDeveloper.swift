@@ -12,13 +12,16 @@ public struct DevelopedImage: @unchecked Sendable {
     /// The picture as the lens drew it. `nil` if nothing was corrected.
     public let uncorrected: CIImage?
     public let lens: LensCorrection.Source?
+    /// Color temperature the camera chose, in kelvin. Only known for RAWs opened by Apple.
+    public var temperature: Double?
 
-    public init(image: CIImage, decoder: String, uncorrected: CIImage? = nil, lens: LensCorrection.Source? = nil) {
+    public init(image: CIImage, decoder: String, uncorrected: CIImage? = nil, lens: LensCorrection.Source? = nil, temperature: Double? = nil) {
+        self.temperature = temperature
         self.image = image; self.decoder = decoder; self.uncorrected = uncorrected; self.lens = lens
     }
 
     public func mapped(_ change: (CIImage) -> CIImage) -> DevelopedImage {
-        DevelopedImage(image: change(image), decoder: decoder, uncorrected: uncorrected.map(change), lens: lens)
+        DevelopedImage(image: change(image), decoder: decoder, uncorrected: uncorrected.map(change), lens: lens, temperature: temperature)
     }
 }
 
@@ -63,13 +66,14 @@ public enum RAWDeveloper {
             let isCorrectedByApple = filter.isLensCorrectionSupported
             if isCorrectedByApple { filter.isLensCorrectionEnabled = true }
             guard let image = filter.outputImage, !image.extent.isEmpty, !image.extent.isInfinite else { continue }
-            let developed: DevelopedImage
+            var developed: DevelopedImage
             if isCorrectedByApple {
                 filter.isLensCorrectionEnabled = false
                 developed = DevelopedImage(image: atOrigin(image), decoder: label(version), uncorrected: filter.outputImage.map(atOrigin), lens: .file)
             } else {
                 developed = corrected(atOrigin(image), raw, decoder: label(version))
             }
+            developed.temperature = filter.neutralTemperature > 0 ? Double(filter.neutralTemperature) : nil
             // A decoder can fail without an error and return one flat color (seen with RAW 9 on a virtual Mac).
             // The pinned decoder has already proven itself for this photo.
             if label(version) == pinned || !isBlank(developed.uncorrected ?? developed.image) { return (developed, false) }

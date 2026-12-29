@@ -183,3 +183,42 @@ struct ProjectDetailsSheet: View {
         .onAppear { info = model.data.info; sources = model.sourceStatus() }
     }
 }
+
+/// Chooses which settings are pasted or saved as a preset.
+struct PartsSheet: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    let savesPreset: Bool
+    @State private var name = ""
+    @State private var parts = AdjustmentPart.lookParts
+
+    private var offered: [AdjustmentPart] { AdjustmentPart.allCases.filter { !savesPreset || $0 != .masks } }
+    private var title: String { name.trimmingCharacters(in: .whitespaces) }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Form {
+                if savesPreset { TextField("Name", text: $name) }
+                Section {
+                    ForEach(offered) { part in
+                        Toggle(part.title, isOn: Binding { parts.contains(part) } set: { if $0 { parts.insert(part) } else { parts.remove(part) } }).help(part.contents)
+                    }
+                }
+            }
+            .formStyle(.grouped)
+            HStack {
+                Spacer()
+                Button("Abbrechen", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(savesPreset ? model.presets.contains { $0.name == title } ? "Vorgabe ersetzen" : "Vorgabe sichern" : "Einstellungen einfügen") {
+                    if savesPreset { model.savePreset(named: title, parts) } else { model.pasteLook(parts) }
+                    dismiss()
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(parts.isEmpty || savesPreset && title.isEmpty)
+            }
+            .padding(20)
+        }
+        .frame(width: 400)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}

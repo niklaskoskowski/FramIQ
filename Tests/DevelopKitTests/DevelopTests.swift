@@ -72,6 +72,203 @@ struct ColorTests {
     }
 }
 
+/// Pixel in encoded sRGB, counted from the top left.
+private func pixel(_ image: CIImage, _ x: Int, _ y: Int) -> RGB {
+    color(image.cropped(to: CGRect(x: image.extent.minX + Double(x), y: image.extent.maxY - Double(y) - 1, width: 1, height: 1)))
+}
+/// Red, green, blue and white quarters, wider than high.
+private func quarters(width: Int = 80, height: Int = 60) -> CIImage {
+    func part(_ r: Double, _ g: Double, _ b: Double, _ x: Int, _ y: Int) -> CIImage {
+        solid(r, g, b, width: width / 2, height: height / 2).transformed(by: CGAffineTransform(translationX: Double(x * width / 2), y: Double(y * height / 2)))
+    }
+    return part(1, 0, 0, 0, 1).composited(over: part(0, 1, 0, 1, 1)).composited(over: part(0, 0, 1, 0, 0)).composited(over: part(1, 1, 1, 1, 0))
+}
+
+struct NewSliderTests {
+    @Test func whitesAndBlacksKeepTheOrder() {
+        for (whites, blacks) in [(100.0, 100.0), (-100, -100), (100, -100), (-100, 100)] {
+            var a = Adjustments(); a.whites = whites; a.blacks = blacks; a.highlights = whites; a.shadows = blacks
+            let transform = ColorTransform(a), ramp = (0...200).map { transform(RGB(repeating: Double($0) / 200)).x }
+            #expect(zip(ramp.dropFirst(), ramp).allSatisfy { $0 >= $1 - 1e-9 })
+        }
+        var a = Adjustments(); a.whites = 100
+        #expect(ColorTransform(a)(RGB(repeating: 0.93)).x == 1 && ColorTransform(a)(RGB(repeating: 0.2)).x < 0.21)
+        a = Adjustments(); a.blacks = 100
+        #expect(ColorTransform(a)(.zero).x > 0.1 && ColorTransform(a)(RGB(repeating: 0.8)).x < 0.81)
+    }
+
+    @Test func vibranceSparesStrongColorsAndSkin() {
+        var a = Adjustments(); a.vibrance = 100
+        let transform = ColorTransform(a)
+        func growth(_ c: RGB) -> Double { let new = transform(c); return (new.max() - new.min()) / (c.max() - c.min()) }
+        let weak = growth(RGB(0.5, 0.55, 0.6)), strong = growth(RGB(0.1, 0.3, 0.9)), skin = growth(RGB(0.8, 0.68, 0.62))
+        #expect(weak > 1.5 && strong < 1.2 && skin < 1.45)
+        #expect(isClose(transform(RGB(repeating: 0.4)), RGB(repeating: 0.4), 1e-9))
+    }
+
+    @Test func gradingTintsOnlyItsRange() {
+        var a = Adjustments(); a.grading.shadows = ToneColor(hue: 220, strength: 100)
+        let transform = ColorTransform(a)
+        let dark = transform(RGB(repeating: 0.15)), bright = transform(RGB(repeating: 0.8))
+        #expect(dark.z > dark.x + 0.1 && isClose(bright, RGB(repeating: 0.8), 1e-9))
+        #expect(abs(simd_dot(dark, RGB(0.2290, 0.6917, 0.0793)) - 0.15) < 0.02)
+        // A hue alone does nothing.
+        a.grading.shadows.strength = 0
+        #expect(ColorTransform(a).isIdentity)
+        a.grading = Grading()
+        for keys in [\Grading.shadows, \.midtones, \.highlights] { a.grading[keyPath: keys].luminance = 100 }
+        let ramp = (0...200).map { ColorTransform(a)(RGB(repeating: Double($0) / 200)).x }
+        #expect(zip(ramp.dropFirst(), ramp).allSatisfy { $0 >= $1 - 1e-9 })
+    }
+
+    @Test func sharpeningRaisesEdgesAndNoiseReductionLowersNoise() throws {
+        let edge = solid(0.3, 0.3, 0.3, width: 200, height: 300).composited(over: solid(0.6, 0.6, 0.6, width: 400, height: 300))
+        // As large as a real photo, so the effect has its real size.
+        let large = edge.samplingNearest().transformed(by: CGAffineTransform(scaleX: 10, y: 10))
+        var a = Adjustments(); a.sharpening = 100
+        let sharp = Renderer.render(large, a)
+        #expect(pixel(sharp, 2000, 1500).x > 0.62 && pixel(sharp, 1999, 1500).x < 0.28)
+        #expect(isClose(pixel(sharp, 3000, 1500), RGB(repeating: 0.6), 0.004))
+        #expect(sharp.extent == large.extent)
+
+        var generator = SystemRandomNumberGenerator()
+        let bytes = (0..<(4000 * 3000 / 4)).flatMap { _ in [UInt8.random(in: 100...124, using: &generator), .random(in: 100...124, using: &generator), .random(in: 100...124, using: &generator), 255] }
+        let noise = CIImage(bitmapData: Data(bytes), bytesPerRow: 4000 * 4, size: CGSize(width: 4000, height: 750), format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
+        func spread(_ image: CIImage) -> Double {
+            let values = (0..<60).map { pixel(image, 1000 + $0 * 7, 200 + $0 * 5).x }, mean = values.reduce(0, +) / 60
+            return (values.reduce(0) { $0 + ($1 - mean) * ($1 - mean) } / 60).squareRoot()
+        }
+        a = Adjustments(); a.noiseReduction = 100
+        #expect(spread(Renderer.render(noise, a)) < spread(noise) * 0.4)
+        // A real edge stays.
+        let smooth = Renderer.render(large, a)
+        #expect(pixel(smooth, 1998, 1500).x < 0.33 && pixel(smooth, 2001, 1500).x > 0.57)
+    }
+
+    @Test func showsWhereDetailIsLost() {
+        let result = Renderer.showingClipping(quarters())
+        #expect(pixel(result, 60, 45).x > 0.8 && pixel(result, 60, 45).y < 0.3)
+        #expect(isClose(color(Renderer.showingClipping(solid(0.5, 0.4, 0.3))), RGB(0.5, 0.4, 0.3), 0.003))
+        #expect(color(Renderer.showingClipping(solid(0, 0, 0))).z > 0.8)
+    }
+}
+
+struct TurningTests {
+    private func corners(_ image: CIImage) -> [RGB] {
+        let w = Int(image.extent.width), h = Int(image.extent.height)
+        return [pixel(image, 5, 5), pixel(image, w - 6, 5), pixel(image, w - 6, h - 6), pixel(image, 5, h - 6)]
+    }
+    private let red = RGB(1, 0, 0), green = RGB(0, 1, 0), blue = RGB(0, 0, 1), white = RGB(1, 1, 1)
+
+    @Test func turnsAsSeen() {
+        var a = Adjustments()
+        a.turn(clockwise: true)
+        let turned = Renderer.render(quarters(), a)
+        #expect(turned.extent == CGRect(x: 0, y: 0, width: 60, height: 80))
+        #expect(zip(corners(turned), [blue, red, green, white]).allSatisfy { isClose($0, $1) })
+        // Turning a mirrored photo still follows the arrow on the button.
+        a = Adjustments(); a.mirror(); a.turn(clockwise: true)
+        #expect(zip(corners(Renderer.render(quarters(), a)), [white, green, red, blue]).allSatisfy { isClose($0, $1) })
+        for _ in 0..<3 { a.turn(clockwise: true) }
+        a.mirror()
+        #expect(a == .neutral)
+        a.turn(clockwise: true); a.turn(clockwise: false)
+        #expect(a == .neutral)
+    }
+
+    @Test func cropAndPlacesFollow() {
+        var a = Adjustments(); a.crop = UnitRect(x: 0, y: 0, width: 0.5, height: 0.5)
+        for step in 0..<9 {
+            // The red quarter stays in the crop, however the photo is turned.
+            #expect(isClose(color(Renderer.render(quarters(), a)), red), "step \(step)")
+            let place = a.turned(x: 0.2, y: 0.3), back = a.original(x: place.x, y: place.y)
+            #expect(abs(back.x - 0.2) < 1e-9 && abs(back.y - 0.3) < 1e-9)
+            let quarter = a.turned(UnitRect(x: 0, y: 0, width: 0.5, height: 0.5))
+            #expect(abs(quarter.x - a.crop.x) < 1e-9 && abs(quarter.y - a.crop.y) < 1e-9)
+            if step == 4 { a.mirror() } else { a.turn(clockwise: step % 3 != 0) }
+        }
+    }
+}
+
+struct BrushTests {
+    private func brush(_ points: [Double], erases: Bool = false) -> BrushStroke { BrushStroke(points: points, radius: 0.1, softness: 0.3, erases: erases) }
+
+    @Test func changesOnlyThePaintedArea() {
+        let gray = solid(0.4, 0.4, 0.4, width: 400, height: 200)
+        var mask = BrushMask(); mask.exposure = 1; mask.strokes = [brush([0.1, 0.2, 0.5, 0.2])]
+        var a = Adjustments(); a.brushes = [mask]
+        var result = Renderer.render(gray, a)
+        #expect(pixel(result, 120, 40).x > 0.5 && isClose(pixel(result, 120, 150), RGB(repeating: 0.4), 0.004) && isClose(pixel(result, 330, 40), RGB(repeating: 0.4), 0.004))
+        a.brushes[0].isInverted = true
+        result = Renderer.render(gray, a)
+        #expect(isClose(pixel(result, 120, 40), RGB(repeating: 0.4), 0.004) && pixel(result, 120, 150).x > 0.5)
+        a.brushes[0].isInverted = false
+        a.brushes[0].strokes.append(brush([0.3, 0.2], erases: true))
+        result = Renderer.render(gray, a)
+        #expect(isClose(pixel(result, 120, 40), RGB(repeating: 0.4), 0.006) && pixel(result, 50, 40).x > 0.5)
+    }
+
+    @Test func previewMatchesExportAndFollowsTheFraming() {
+        var mask = BrushMask(); mask.saturation = -100; mask.strokes = [brush([0.25, 0.25])]
+        var a = Adjustments(); a.brushes = [mask]; a.turn(clockwise: true); a.crop = UnitRect(x: 0.5, y: 0, width: 0.5, height: 0.5)
+        for scale in [1, 6] {
+            let result = color(Renderer.render(quarters(width: 80 * scale, height: 60 * scale), a))
+            #expect(abs(result.x - result.y) < 0.02 && abs(result.x - result.z) < 0.02)
+        }
+        // Without strokes nothing is painted, and inverted everything is.
+        a.brushes[0].strokes = []
+        #expect(isClose(color(Renderer.render(quarters(), a)), RGB(1, 0, 0)))
+        a.brushes[0].isInverted = true
+        #expect(color(Renderer.render(quarters(), a)).x < 0.9)
+    }
+}
+
+struct WhiteBalanceTests {
+    @Test func aClickedSpotBecomesGray() throws {
+        for cast in [(0.56, 0.5, 0.42), (0.4, 0.5, 0.6), (0.5, 0.58, 0.5)] {
+            let image = solid(cast.0, cast.1, cast.2, width: 300, height: 200)
+            let found = try #require(WhiteBalance.neutral(at: 0.4, 0.6, in: image))
+            var a = Adjustments(); (a.temperature, a.tint) = found
+            let result = color(Renderer.render(image, a))
+            #expect(result.max() - result.min() < 0.012, "\(cast)")
+        }
+        #expect(WhiteBalance.neutral(at: 0.5, 0.5, in: solid(1, 1, 1)) == nil)
+        #expect(WhiteBalance.neutral(at: 0.5, 0.5, in: solid(0, 0, 0)) == nil)
+    }
+
+    @Test func kindsOfLightAreInOrder() {
+        #expect(WhiteBalance.Light.allCases.map { WhiteBalance.temperature(for: $0, chosenByCamera: 5500) }.sorted() == WhiteBalance.Light.allCases.map { WhiteBalance.temperature(for: $0, chosenByCamera: 5500) })
+        #expect(WhiteBalance.temperature(for: .daylight, chosenByCamera: 5500) == 0)
+        #expect(WhiteBalance.temperature(for: .tungsten, chosenByCamera: 5500) < -50)
+        // Published values of a black body in linear sRGB.
+        #expect(abs(WhiteBalance.redToBlue(6500) - 1) < 0.06)
+    }
+}
+
+struct PartTests {
+    @Test func takesOnlyTheChosenParts() {
+        var look = Adjustments()
+        look.exposure = 1; look.temperature = 20; look.sharpening = 40; look.brushes = [BrushMask()]; look.turn(clockwise: true); look.keepsLensErrors = true
+        look.spots = [RetouchSpot(x: 0.5, y: 0.5, radius: 0.01, sourceX: 0.6, sourceY: 0.5)]
+        var own = Adjustments(); own.exposure = -1; own.contrast = 30
+        let light = own.taking([.light], from: look)
+        #expect(light.exposure == 1 && light.contrast == 0 && light.temperature == 0)
+        let all = own.taking(Set(AdjustmentPart.allCases), from: look)
+        #expect(all.brushes.count == 1 && all.quarterTurns == 1 && all.spots.isEmpty && !all.keepsLensErrors)
+        let copied = look.look(keepingFramingOf: own)
+        #expect(copied.sharpening == 40 && copied.brushes.isEmpty && copied.quarterTurns == 0)
+        #expect(Preset(name: "Test", parts: [.detail], adjustments: look).adjustments.exposure == 0)
+    }
+
+    @Test func storesEverything() throws {
+        var a = Adjustments()
+        a.whites = 5; a.blacks = -5; a.vibrance = 20; a.grading.midtones = ToneColor(hue: 30, strength: 20, luminance: 5); a.sharpening = 10; a.noiseReduction = 20
+        a.quarterTurns = 3; a.isMirrored = true
+        var mask = BrushMask(); mask.strokes = [BrushStroke(points: [0.1, 0.2], radius: 0.05)]; a.brushes = [mask]
+        #expect(try JSONDecoder().decode(Adjustments.self, from: JSONEncoder().encode(a)) == a)
+    }
+}
+
 struct LUTTests {
     @Test func textRoundTrip() throws {
         let cube = ColorCube(size: 5) { RGB($0.y, $0.z, $0.x) }

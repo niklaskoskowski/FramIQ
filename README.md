@@ -24,7 +24,10 @@
 - **Szene angleichen:** überträgt den Look eines Fotos auf seine Szene und gleicht dabei Belichtung und Weißabgleich an.
 - **Retusche:** Haut glätten (Poren und Leberflecke bleiben), Augen und Zähne aufhellen, Flecken verdecken. Die Stärke lässt sich pro Person einstellen.
 - **Motiv und Hintergrund:** getrennt aufhellen, Hintergrund unscharf machen oder entsättigen.
-- **Look:** Belichtung, Weißabgleich, Kontrast, Lichter, Tiefen, Tonkurve, einzelne Farben, Vignette, Körnung, Zuschnitt, `.cube`-LUTs, Farben von einem anderen Bild und der Look der Kamera.
+- **Look:** Belichtung, Weißabgleich (auch per Pipette), Kontrast, Lichter, Tiefen, Weiß, Schwarz, Tonkurve, Dynamik, einzelne Farben, eigene Farben für Tiefen, Mitten und Lichter, Vignette, Körnung, `.cube`-LUTs, Farben von einem anderen Bild und der Look der Kamera.
+- **Details und Bildausschnitt:** Schärfen, Entrauschen, Zuschneiden, Drehen und Spiegeln. Warnflächen zeigen, wo Lichter und Tiefen keine Zeichnung haben.
+- **Gemalte Masken:** eine Fläche ausmalen und nur dort oder überall sonst Helligkeit und Farbe ändern.
+- **Vorgaben und virtuelle Kopien:** Einstellungen sichern und auswählen, was davon übertragen wird. Ein Foto kann in mehreren Fassungen im Projekt liegen, die Datei gibt es nur einmal.
 - **Export:** JPEG, HEIF oder TIFF, auch als 1:1, 4:5 und 9:16. Der Aufnahmeort wird standardmäßig entfernt.
 - **Handy:** im selben WLAN im Browser aussortieren, per Wischen und mit Zugangscode.
 - **Kundengalerien:** Kunden wählen Fotos aus und schreiben Kommentare, per Link mit PIN oder in einem Ordner, der ohne Internet funktioniert.
@@ -102,7 +105,7 @@ subscription. The app only goes online to check GitHub for updates (can be turne
 if you turn on people. The built-in web server is off until you turn it on. Originals are never changed. The interface is in German.
 
 **Status: early (0.1).** Culling (series, brackets, panoramas, moments, sharpness, faces, auto-cull with preview or to a fixed number, a minimum per person, color labels, highlights, warnings), color grading with `.cube`
-LUTs, lens correction, automatic exposure and white balance, scene matching, subject masks, face retouching, people, captions, search by
+LUTs, lens correction, automatic exposure and white balance, scene matching, subject and painted masks, presets, virtual copies, sharpening and noise reduction, face retouching, people, captions, search by
 content, a web view for culling on a phone, client galleries (link with PIN or offline folder), learning your own taste and
 style, portable project files (`.iq`) and export work. Auto-cull does not yet reliably pick your own favorite. RAW files
 are developed by Apple's decoder, or by LibRaw if macOS does not know the camera. Tested with real files from a Canon EOS R8,

@@ -82,6 +82,8 @@ extension ProjectFile {
     private var isSafe: Bool {
         func isInside(_ path: String) -> Bool { !path.isEmpty && !path.hasPrefix("/") && !path.split(separator: "/").contains("..") }
         let folderIDs = Set(folders.map(\.id)), photoIDs = Set(photos.map(\.photo.id))
+        let originals = Set(photos.filter { $0.photo.copyOf == nil }.map(\.photo.id))
+        guard photos.allSatisfy({ $0.photo.copyOf.map(originals.contains) ?? true }) else { return false }
         return folderIDs.count == folders.count && photoIDs.count == photos.count && photos.allSatisfy { item in
             UUID(uuidString: item.photo.id) != nil && folderIDs.contains(item.photo.sourceID)
                 && [item.photo.rawPath, item.photo.jpegPath].compactMap(\.self).allSatisfy(isInside) && !item.photo.primaryPath.isEmpty

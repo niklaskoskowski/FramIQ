@@ -39,7 +39,7 @@ do {
         let snapshot = try store.snapshot()
         print("Bewertet in \(start.duration(to: .now).formatted(.units(allowed: [.seconds], fractionalPart: .show(length: 1))))")
         let proposals = Dictionary(uniqueKeysWithValues: AutoCull.plan(
-            groups: snapshot.groups, scores: snapshot.scores, decisions: snapshot.decisions, settings: CullSettings(profile: profile)).map { ($0.photoID, $0) })
+            groups: snapshot.ownGroups, scores: snapshot.scores, decisions: snapshot.decisions, settings: CullSettings(profile: profile)).map { ($0.photoID, $0) })
         let photos = Dictionary(uniqueKeysWithValues: snapshot.photos.map { ($0.id, $0) })
         for group in snapshot.groups {
             print("\n\(group.kind.rawValue) (\(group.photoIDs.count))")
@@ -60,7 +60,7 @@ do {
         let mine = snapshot.decisions.values.filter { $0.byUser }
         let starred = mine.filter { $0.stars >= 4 }
         let favorites = Set((starred.isEmpty ? mine.filter { $0.verdict == .keep } : starred).map(\.photoID))
-        guard let rate = AutoCull.hitRate(groups: snapshot.groups, scores: snapshot.scores, favorites: favorites) else {
+        guard let rate = AutoCull.hitRate(groups: snapshot.ownGroups, scores: snapshot.scores, favorites: favorites) else {
             fail("Es gibt noch keine Serien ab drei Bildern mit einem eigenen Favoriten.")
         }
         print("Favorit unter den Top 2: \(rate.formatted(.percent.precision(.fractionLength(0))))")

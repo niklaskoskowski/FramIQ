@@ -25,7 +25,7 @@ final class AppModel {
     /// What a click in the gallery does.
     enum ClickAction: Hashable { case open, verdict(Verdict), stars(Int), color(ColorLabel) }
     enum Order: String, CaseIterable { case date = "Nach Datum", score = "Beste zuerst" }
-    enum Sheet: Identifiable { case autoCull, copyCard, details; var id: Self { self } }
+    enum Sheet: Identifiable { case autoCull, copyCard, details, pasteParts, savePreset; var id: Self { self } }
     /// Limits the photos to one person, shown inside the search field.
     struct PersonToken: Identifiable, Hashable { var id: String; var name: String }
     struct Job { var label: String; var done = 0; var total = 0 }
@@ -79,6 +79,7 @@ final class AppModel {
     private(set) var job: Job?
     private(set) var isUpdating = false
     private(set) var copiedLook: Adjustments?
+    private(set) var presets = PresetStore.standard.load()
     var learned = Learned()
     var sharing = Sharing()
     private var task: Task<Void, Never>?
@@ -497,7 +498,7 @@ final class AppModel {
         let dates = data.photos.compactMap(\.capturedAt)
         spansSeveralDays = dates.first.flatMap { first in dates.last.map { !Calendar.current.isDate(first, inSameDayAs: $0) } } ?? false
         updatePeople()
-        warnings = AutoCull.warnings(groups: data.groups, scores: data.scores, settings: cullSettings, weights: learned.weights)
+        warnings = AutoCull.warnings(groups: data.ownGroups, scores: data.scores, settings: cullSettings, weights: learned.weights)
         updateMoments()
         updateGroups()
     }
@@ -540,7 +541,7 @@ final class AppModel {
         let picks: Set<String>? = switch filter {
         case .picked: clientChoice
         case .warned: Set(warnings.keys)
-        case .highlights: Set(AutoCull.highlights(groups: data.groups, scores: data.scores, decisions: data.decisions, weights: learned.weights))
+        case .highlights: Set(AutoCull.highlights(groups: data.ownGroups, scores: data.scores, decisions: data.decisions, weights: learned.weights))
         default: nil
         }
         func isVisible(_ id: String) -> Bool {
@@ -647,15 +648,15 @@ final class AppModel {
     }
 
     func proposals(settings: CullSettings) -> [Proposal] {
-        AutoCull.plan(groups: data.groups, scores: data.scores, decisions: data.decisions, settings: settings, weights: learned.weights, people: goals(settings))
+        AutoCull.plan(groups: data.ownGroups, scores: data.scores, decisions: data.decisions, settings: settings, weights: learned.weights, people: goals(settings))
     }
 
     func proposals(target: Int, settings: CullSettings) -> [Proposal] {
-        AutoCull.plan(target: target, groups: data.groups, scores: data.scores, decisions: data.decisions, settings: settings, weights: learned.weights, people: goals(settings))
+        AutoCull.plan(target: target, groups: data.ownGroups, scores: data.scores, decisions: data.decisions, settings: settings, weights: learned.weights, people: goals(settings))
     }
 
     func proposal(for photoID: String) -> Proposal? {
-        guard let group = data.groups.first(where: { GroupKind.series.contains($0.kind) && $0.photoIDs.contains(photoID) }) else { return nil }
+        guard let group = data.ownGroups.first(where: { GroupKind.series.contains($0.kind) && $0.photoIDs.contains(photoID) }) else { return nil }
         return AutoCull.plan(groups: [group], scores: data.scores, decisions: data.decisions, settings: cullSettings, weights: learned.weights).first { $0.photoID == photoID }
     }
 
@@ -673,7 +674,7 @@ final class AppModel {
     func confirmSeries() {
         guard let group, let position = groups.firstIndex(of: group) else { return }
         let ids = Set(group.photoIDs)
-        let series = data.groups.filter { GroupKind.series.contains($0.kind) && !ids.isDisjoint(with: $0.photoIDs) }
+        let series = data.ownGroups.filter { GroupKind.series.contains($0.kind) && !ids.isDisjoint(with: $0.photoIDs) }
         let plan = AutoCull.plan(groups: series, scores: data.scores, decisions: data.decisions, settings: cullSettings, weights: learned.weights)
             .filter { ids.contains($0.photoID) && $0.verdict != .undecided }
         save("Serie bestätigen", decisions: plan.map {
@@ -749,16 +750,68 @@ final class AppModel {
     }
 
     func copyLook() { copiedLook = photoID.map { edit($0).adjustments } }
-    func pasteLook() { if let copiedLook, let photoID { applyLook(copiedLook, to: [photoID]) } }
+    func pasteLook(_ parts: Set<AdjustmentPart> = AdjustmentPart.lookParts) {
+        if let copiedLook, let photoID { apply(parts, of: copiedLook, to: [photoID], label: "Look einfügen") }
+    }
     func applyLookToGroup() {
         guard let photoID, let ids = group?.photoIDs else { return }
         applyLook(edit(photoID).adjustments, to: ids.filter { $0 != photoID })
     }
-    private func applyLook(_ look: Adjustments, to ids: [String]) {
-        save("Look anwenden", edits: ids.map {
-            var edit = edit($0)
-            edit.adjustments = look.look(keepingFramingOf: edit.adjustments)
-            return edit
+    private func applyLook(_ look: Adjustments, to ids: [String]) { apply(AdjustmentPart.lookParts, of: look, to: ids, label: "Look anwenden") }
+
+    private func apply(_ parts: Set<AdjustmentPart>, of look: Adjustments, to ids: [String], label: String) {
+        change(label, ids) { $0 = $0.taking(parts, from: look) }
+    }
+
+    private func change(_ label: String, _ ids: some Sequence<String>, _ body: (inout Adjustments) -> Void) {
+        save(label, edits: ids.map { var edit = edit($0); body(&edit.adjustments); return edit })
+    }
+
+    func turn(_ ids: Set<String>, clockwise: Bool) { change("Drehen", ids) { $0.turn(clockwise: clockwise) } }
+    func mirror(_ ids: Set<String>) { change("Spiegeln", ids) { $0.mirror() } }
+
+    // MARK: Presets
+
+    func savePreset(named name: String, _ parts: Set<AdjustmentPart>) {
+        guard let photoID, let engine else { return }
+        attempt("Die Vorgabe konnte nicht gesichert werden.") {
+            let new = try engine.preset(named: name, parts: parts, from: edit(photoID).adjustments)
+            try PresetStore.standard.save(presets.filter { $0.name != name } + [new])
+        }
+        presets = PresetStore.standard.load()
+    }
+
+    func deletePreset(_ preset: Preset) {
+        attempt("Die Vorgabe konnte nicht gelöscht werden.") { try PresetStore.standard.save(presets.filter { $0.id != preset.id }) }
+        presets = PresetStore.standard.load()
+    }
+
+    func apply(_ preset: Preset, to ids: Set<String>) {
+        attempt("Die Vorgabe konnte nicht angewendet werden.") {
+            var look = preset.adjustments
+            if let lut = try engine?.addLUT(of: preset) { look.lutID = lut }
+            apply(preset.parts, of: look, to: Array(ids), label: preset.name)
+        }
+    }
+
+    // MARK: Virtual copies
+
+    func addCopies(of ids: Set<String>) {
+        attempt("Die Kopie konnte nicht angelegt werden.") {
+            let copies = try engine?.addCopies(of: data.photos.map(\.id).filter(ids.contains)) ?? []
+            refresh()
+            if copies.count == 1, mode != .gallery { photoID = copies[0].id }
+        }
+    }
+
+    func removeCopies(_ ids: Set<String>) {
+        let copies = ids.filter { photos[$0]?.copyOf != nil }
+        alert = Alert(title: copies.count == 1 ? "Diese virtuelle Kopie löschen?" : "\(copies.count) virtuelle Kopien löschen?", text: "Ihre Bearbeitung geht verloren. Das Original bleibt.",
+                      action: .init(label: "Löschen", role: .destructive) {
+            self.attempt("Die Kopie konnte nicht gelöscht werden.") { try self.engine?.removeCopies(Array(copies)) }
+            self.selection = self.selection?.subtracting(copies)
+            if let id = self.photoID, copies.contains(id) { self.photoID = self.photos[id]?.copyOf }
+            self.refresh()
         })
     }
 

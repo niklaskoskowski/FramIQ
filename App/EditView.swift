@@ -12,8 +12,9 @@ struct EditView: View {
     var body: some View {
         @Bindable var model = model
         VStack(spacing: 0) {
-            PhotoCanvas(image: session.output, pixelWidth: Double(model.photo?.width ?? 0), viewport: $model.viewport,
-                        spots: session.isPickingSpots ? session.draft.spots : [], onPick: session.isPickingSpots ? { session.pick($0, model) } : nil)
+            PhotoCanvas(image: session.output, pixelWidth: session.pixelWidth(of: model.photo), viewport: $model.viewport, spots: session.shownSpots,
+                        onPick: session.tool == .spots || session.tool == .whitePoint ? { session.pick($0, model) } : nil,
+                        brush: session.paintedMask == nil ? nil : session.brushRadius, onPaint: session.paintedMask == nil ? nil : { session.paint($0, $1, model) })
                 .overlay {
                     if let error = session.error { ContentUnavailableView(error, systemImage: "exclamationmark.triangle") }
                     else if session.isLoading { ProgressView() }
@@ -21,11 +22,15 @@ struct EditView: View {
             Filmstrip()
         }
         .task(id: LoadKey(photo: model.photoID, isLog: lutRecord.map { $0.input != .rec709 } ?? false)) { await session.load(model, isLog: lutRecord.map { $0.input != .rec709 } ?? false) }
+        // At full size the reduced picture would hide noise and sharpness.
+        .task(id: FullKey(photo: session.opened == nil ? nil : model.photoID, isZoomed: model.viewport.isZoomed)) { await session.loadFull(model) }
         // Undo, paste and "apply to group" change the stored edit from outside.
         .onChange(of: model.photoID.map { model.edit($0).adjustments }) { _, stored in if let stored { session.show(stored, model) } }
         .toolbar {
             ToolbarItemGroup {
                 Toggle("Vorher", systemImage: "rectangle.lefthalf.inset.filled", isOn: $session.showsOriginal).help("Unbearbeitetes Foto zeigen")
+                Toggle("Warnflächen", systemImage: "circle.lefthalf.striped.horizontal", isOn: $session.showsClipping)
+                    .help("Stellen ohne Zeichnung zeigen: rot in den Lichtern, blau in den Tiefen")
                 Button("Zurücksetzen", systemImage: "arrow.counterclockwise") {
                     if let id = model.photoID { model.saveEdit("Zurücksetzen", .neutral, for: id) }
                 }
@@ -36,11 +41,23 @@ struct EditView: View {
                 Menu {
                     Button("Look kopieren") { model.copyLook() }
                     Button("Look einfügen") { model.pasteLook() }.disabled(model.copiedLook == nil)
+                    Button("Ausgewählte Einstellungen einfügen …") { model.sheet = .pasteParts }.disabled(model.copiedLook == nil)
                     Button("Auf ganze Gruppe anwenden") { model.applyLookToGroup() }
                     Button("Szene an dieses Foto angleichen") { model.matchScene() }.disabled(model.sceneToMatch.isEmpty || model.isBlocked)
                 } label: {
                     Label("Look übertragen", systemImage: "square.on.square").accessibilityLabel("Look übertragen")
                 }
+            }
+            ToolbarItem {
+                Menu {
+                    ForEach(model.presets) { preset in Button(preset.name) { if let id = model.photoID { model.apply(preset, to: [id]) } } }
+                    if !model.presets.isEmpty { Divider() }
+                    Button("Vorgabe sichern …") { model.sheet = .savePreset }.disabled(session.draft.isNeutral)
+                    if !model.presets.isEmpty { Menu("Vorgabe löschen") { ForEach(model.presets) { preset in Button(preset.name) { model.deletePreset(preset) } } } }
+                } label: {
+                    Label("Vorgaben", systemImage: "slider.horizontal.2.square").accessibilityLabel("Vorgaben")
+                }
+                .help("Vorgaben")
             }
             ToolbarItem {
                 Toggle("Fertig", systemImage: "checkmark.seal", isOn: Binding { model.photoID.map { model.edit($0).finished } ?? false } set: { _ in model.toggleFinished() })
@@ -53,6 +70,7 @@ struct EditView: View {
         }
     }
 
+    private struct FullKey: Equatable { var photo: String?; var isZoomed: Bool }
     private struct LoadKey: Equatable { var photo: String?; var isLog: Bool }
     private var lutRecord: LUTRecord? { session.draft.lutID.flatMap { id in model.data.luts.first { $0.id == id } } }
 }
@@ -69,13 +87,25 @@ final class EditSession {
     /// Set when the photo has no clear subject.
     private(set) var hasNoSubject = false
     private(set) var cast: SkinCast?
-    /// While picking, the whole photo is shown without crop and rotation.
-    var isPickingSpots = false { didSet { render() } }
+    /// What a click or a stroke on the photo does. Meanwhile the whole photo is shown without crop.
+    enum Tool: Equatable { case none, spots, whitePoint, brush }
+    var tool = Tool.none { didSet { if tool != oldValue { render() } } }
+    var maskID: String?
+    /// Share of the long edge.
+    var brushRadius = 0.05
+    var brushSoftness = 0.7
+    var erases = false
+    /// `nil` shows the painted area until it has an effect of its own.
+    var showsMask: Bool? { didSet { render() } }
+    var showsClipping = false { didSet { render() } }
     /// Share of the long edge.
     var spotRadius = 0.006
     private(set) var isSearchingSpots = false
     var showsOriginal = false { didSet { render() } }
     @ObservationIgnored private var photoID: String?
+    /// The photo in full size, while it is looked at closely.
+    @ObservationIgnored private var full: ProjectEngine.Opened?
+    @ObservationIgnored private var isLog = false
     @ObservationIgnored private var lut: (id: String, prepared: PreparedLUT)?
     @ObservationIgnored private var aids = RenderAids.none
     @ObservationIgnored private var faces: [Face] = []
@@ -97,11 +127,13 @@ final class EditSession {
             maskTask?.cancel()
             faceTask?.cancel()
             aids = .none; maskTask = nil; faceTask = nil; hasNoSubject = false; cast = nil
-            isPickingSpots = false
+            tool = .none; maskID = nil; showsMask = nil; full = nil
             faces = model.data.faces[photo.id] ?? []
             if let height = faces.filter(\.isMain).map(\.rect.height).max() { spotRadius = min(max(height * 0.02, 0.002), 0.02) }
         }
         photoID = photo.id
+        if self.isLog != isLog { full = nil }
+        self.isLog = isLog
         error = nil
         isLoading = true
         draft = model.edit(photo.id).adjustments
@@ -113,6 +145,19 @@ final class EditSession {
             render()
         } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
         isLoading = false
+    }
+
+    func loadFull(_ model: AppModel) async {
+        guard model.viewport.isZoomed, let engine = model.engine, let photo = model.photo, let source = model.data.sources[photo.sourceID] else {
+            if full != nil { full = nil; render() }
+            return
+        }
+        let isLog = isLog
+        guard full == nil, (try? await Task.sleep(for: .milliseconds(150))) != nil else { return }
+        let result = await Task.detached(priority: .userInitiated) { try? engine.open(photo, source: source, flat: isLog) }.value
+        guard !Task.isCancelled, photoID == photo.id, model.viewport.isZoomed else { return }
+        full = result
+        render()
     }
 
     func show(_ adjustments: Adjustments, _ model: AppModel) {
@@ -167,9 +212,78 @@ final class EditSession {
 
     var hasFaces: Bool { faces.contains(where: \.isMain) }
 
-    /// A click covers a spot, a click on a covered spot brings it back.
+    /// While a tool is in use, crop and straightening are left out, so every place can be reached.
+    private var isUncropped: Bool { tool != .none }
+
+    func pixelWidth(of photo: Photo?) -> Double {
+        guard let photo else { return 0 }
+        return Double(draft.isOnItsSide ? photo.height : photo.width) * (isUncropped ? 1 : draft.crop.width)
+    }
+
+    /// Circles where they are on the turned photo.
+    var shownSpots: [RetouchSpot] {
+        tool != .spots ? [] : draft.spots.map { spot in
+            var spot = spot
+            (spot.x, spot.y) = draft.turned(x: spot.x, y: spot.y)
+            return spot
+        }
+    }
+
+    // MARK: Painting
+
+    var mask: BrushMask? { draft.brushes.first { $0.id == maskID } ?? draft.brushes.last }
+    var paintedMask: BrushMask? { tool == .brush ? mask : nil }
+
+    func addMask(_ model: AppModel) {
+        let new = BrushMask()
+        change(model) { $0.brushes.append(new) }
+        maskID = new.id
+        (erases, showsMask, tool) = (false, nil, .brush)
+    }
+
+    func removeMask(_ model: AppModel) {
+        guard let id = mask?.id else { return }
+        change(model) { $0.brushes.removeAll { $0.id == id } }
+        (maskID, tool) = (nil, .none)
+        commit("Maske löschen", model)
+    }
+
+    func changeMask(_ model: AppModel, _ body: (inout BrushMask) -> Void) {
+        guard let id = mask?.id else { return }
+        change(model) { if let index = $0.brushes.firstIndex(where: { $0.id == id }) { body(&$0.brushes[index]) } }
+    }
+
+    func paint(_ point: CGPoint, _ phase: CanvasView.PaintPhase, _ model: AppModel) {
+        guard let photo = model.photo else { return }
+        let place = draft.original(x: point.x, y: point.y), radius = brushRadius, softness = brushSoftness, erases = erases != NSEvent.modifierFlags.contains(.option)
+        switch phase {
+        case .began:
+            changeMask(model) {
+                var stroke = BrushStroke(radius: radius, softness: softness, erases: erases)
+                stroke.add(x: place.x, y: place.y)
+                $0.strokes.append(stroke)
+            }
+        case .moved:
+            guard let last = mask?.strokes.last?.points.suffix(2), last.count == 2 else { return }
+            let long = Double(max(photo.width, photo.height, 1))
+            // Fewer points look the same and keep the project small.
+            guard hypot((place.x - last[last.startIndex]) * Double(photo.width) / long, (place.y - last[last.startIndex + 1]) * Double(photo.height) / long) > radius * 0.12 else { return }
+            changeMask(model) { $0.strokes[$0.strokes.count - 1].add(x: place.x, y: place.y) }
+        case .ended: commit("Maske", model)
+        }
+    }
+
+    /// Covers a spot or brings it back, or makes a place neutral gray.
     func pick(_ point: CGPoint, _ model: AppModel) {
+        let place = draft.original(x: point.x, y: point.y), point = CGPoint(x: place.x, y: place.y)
         guard let photoID, let photo = model.photo, let engine = model.engine else { return }
+        if tool == .whitePoint {
+            guard let opened, let neutral = WhiteBalance.neutral(at: point.x, point.y, in: opened.unedited(draft)) else { NSSound.beep(); return }
+            change(model) { ($0.temperature, $0.tint) = neutral }
+            commit("Weißabgleich", model)
+            tool = .none
+            return
+        }
         let long = Double(max(photo.width, photo.height)), scaleX = Double(photo.width) / long, scaleY = Double(photo.height) / long
         if let index = draft.spots.firstIndex(where: { hypot(($0.x - point.x) * scaleX, ($0.y - point.y) * scaleY) < $0.radius * 1.2 }) {
             change(model) { $0.spots.remove(at: index) }
@@ -190,17 +304,19 @@ final class EditSession {
             guard !new.isEmpty else { model.alert = .init(title: "Keine Flecken gefunden."); return }
             change(model) { $0.spots += new }
             commit("Flecken", model)
-            isPickingSpots = true
+            tool = .spots
         }
     }
 
     private func render() {
         guard let opened else { return }
         var shown = showsOriginal ? .neutral : draft
-        if isPickingSpots { shown.crop = .full; shown.straighten = 0 }
+        if isUncropped { shown.crop = .full; shown.straighten = 0 }
         let settings = shown, lut = showsOriginal ? nil : lut?.prepared, aids = aids, faces = faces.filter(\.isMain).map(\.rect)
-        let image = opened.render(shown, lut: lut, aids: aids)
-        output = image
+        let image = opened.render(shown, lut: lut, aids: aids), source = full ?? opened
+        var visible = full?.render(shown, lut: lut, aids: aids) ?? image
+        if let mask = paintedMask, showsMask ?? !mask.hasEffect { visible = Renderer.showing(mask, on: visible, base: source.unedited(shown), shown) }
+        output = showsClipping ? Renderer.showingClipping(visible) : visible
         histogramTask?.cancel()
         histogramTask = Task {
             try? await Task.sleep(for: .milliseconds(80))
@@ -208,7 +324,7 @@ final class EditSession {
             let result = await Task.detached(priority: .utility) {
                 // Faces are known by their place in the uncropped photo.
                 var framed = settings
-                framed.crop = .full; framed.straighten = 0
+                framed.crop = .full; framed.straighten = 0; framed.quarterTurns = 0; framed.isMirrored = false
                 return (Histogram(image), faces.isEmpty ? nil : SkinCast.detect(in: opened.render(framed, lut: lut), faces: faces))
             }.value
             if !Task.isCancelled { (histogram, cast) = result }
@@ -234,6 +350,7 @@ private struct EditInspector: View {
     @Environment(AppModel.self) private var model
     let session: EditSession
     @State private var band = HueBand.red
+    @State private var tone = \Grading.shadows
     @State private var newLUTInput = LUTInput.rec709
 
     var body: some View {
@@ -250,6 +367,8 @@ private struct EditInspector: View {
                 slider("Kontrast", \.contrast)
                 slider("Lichter", \.highlights)
                 slider("Tiefen", \.shadows)
+                slider("Weiß", \.whites)
+                slider("Schwarz", \.blacks)
                 DisclosureGroup("Tonkurve") {
                     ForEach(Array(["Schwarz", "Dunkle Töne", "Mitten", "Helle Töne", "Weiß"].enumerated()), id: \.offset) { index, title in
                         let neutral = Adjustments.linearCurve[index]
@@ -265,8 +384,21 @@ private struct EditInspector: View {
                 if let cast = session.cast {
                     Label(cast.text, systemImage: "exclamationmark.triangle").help("Passe Temperatur oder Tönung an. Farbiges Licht kann auch gewollt sein.")
                 }
+                LabeledContent("Weißabgleich") {
+                    Menu("Vorgabe") {
+                        Button("Wie aufgenommen") { setWhiteBalance(0, 0) }
+                        if let kelvin = session.opened?.developed.temperature {
+                            Divider()
+                            ForEach(WhiteBalance.Light.allCases) { light in Button(light.title) { setWhiteBalance(WhiteBalance.temperature(for: light, chosenByCamera: kelvin), 0) } }
+                        }
+                    }
+                    .fixedSize()
+                    Toggle("Grau anklicken", systemImage: "eyedropper", isOn: tool(.whitePoint)).toggleStyle(.button).labelStyle(.iconOnly)
+                        .help("Eine Stelle im Foto anklicken, die grau oder weiß sein soll")
+                }
                 slider("Temperatur", \.temperature)
                 slider("Tönung", \.tint)
+                slider("Dynamik", \.vibrance)
                 slider("Sättigung", \.saturation)
                 DisclosureGroup("Einzelne Farben") {
                     Picker("Farbe", selection: $band) { ForEach(HueBand.allCases, id: \.self) { Text($0.title).tag($0) } }
@@ -274,7 +406,24 @@ private struct EditInspector: View {
                     slider("Sättigung", \.bands[band.rawValue].saturation)
                     slider("Helligkeit", \.bands[band.rawValue].luminance)
                 }
+                DisclosureGroup("Farben nach Helligkeit") {
+                    Picker("Bereich", selection: $tone) {
+                        Text("Tiefen").tag(\Grading.shadows)
+                        Text("Mitten").tag(\Grading.midtones)
+                        Text("Lichter").tag(\Grading.highlights)
+                    }
+                    .pickerStyle(.segmented)
+                    let color = session.draft.grading[keyPath: tone]
+                    toneSlider("Farbton", \.hue, in: 0...360, swatch: Color(hue: color.hue / 360, saturation: 0.75, brightness: 0.9))
+                    toneSlider("Stärke", \.strength, in: 0...100)
+                    toneSlider("Helligkeit", \.luminance)
+                }
             }
+            Section("Details") {
+                slider("Schärfen", \.sharpening, in: 0...100)
+                slider("Entrauschen", \.noiseReduction, in: 0...100)
+            }
+            maskSection
             Section("Retusche") {
                 if session.hasFaces {
                     slider("Haut glätten", \.skinSmoothing, in: 0...100)
@@ -283,9 +432,9 @@ private struct EditInspector: View {
                     Button(session.isSearchingSpots ? "Flecken werden gesucht …" : "Flecken im Gesicht suchen") { session.searchSpots(model) }.disabled(session.isSearchingSpots)
                 }
                 @Bindable var session = session
-                Toggle("Flecken anklicken", isOn: $session.isPickingSpots)
+                Toggle("Flecken anklicken", isOn: tool(.spots))
                     .help("Ein Klick verdeckt einen Fleck, ein Klick auf einen Kreis nimmt ihn wieder zurück.")
-                if session.isPickingSpots { LabeledContent("Größe") { Slider(value: $session.spotRadius, in: 0.002...0.03).labelsHidden() } }
+                if session.tool == .spots { LabeledContent("Größe") { Slider(value: $session.spotRadius, in: 0.002...0.03).labelsHidden() } }
                 if !session.draft.spots.isEmpty {
                     LabeledContent(session.draft.spots.count == 1 ? "1 Fleck verdeckt" : "\(session.draft.spots.count) Flecken verdeckt") {
                         Button("Zurücknehmen") { session.change(model) { $0.spots = [] }; session.commit("Flecken", model) }
@@ -332,6 +481,12 @@ private struct EditInspector: View {
                 if session.draft.crop.width < 0.999 { position("Waagerecht", \.x, size: \.width) }
                 if session.draft.crop.height < 0.999 { position("Senkrecht", \.y, size: \.height) }
                 slider("Gerade richten", \.straighten, in: -15...15, digits: 1)
+                LabeledContent("Drehen") {
+                    Button("Nach links drehen", systemImage: "rotate.left") { reframe("Drehen") { $0.turn(clockwise: false) } }.help("Nach links drehen")
+                    Button("Nach rechts drehen", systemImage: "rotate.right") { reframe("Drehen") { $0.turn(clockwise: true) } }.help("Nach rechts drehen")
+                    Button("Spiegeln", systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right") { reframe("Spiegeln") { $0.mirror() } }.help("Spiegeln")
+                }
+                .labelStyle(.iconOnly)
             }
             Section("Effekte") {
                 slider("Vignette", \.vignette)
@@ -340,6 +495,74 @@ private struct EditInspector: View {
         }
         .formStyle(.grouped)
         .disabled(session.opened == nil)
+    }
+
+    @ViewBuilder private var maskSection: some View {
+        @Bindable var session = session
+        Section("Gemalte Masken") {
+            if let mask = session.mask {
+                if session.draft.brushes.count > 1 {
+                    Picker("Maske", selection: Binding { mask.id } set: { session.maskID = $0 }) {
+                        ForEach(Array(session.draft.brushes.enumerated()), id: \.element.id) { Text("Maske \($0.offset + 1)").tag($0.element.id) }
+                    }
+                }
+                Toggle("Auf dem Foto malen", isOn: tool(.brush))
+                if session.tool == .brush {
+                    Picker("Pinsel", selection: $session.erases) {
+                        Text("Malen").tag(false)
+                        Text("Radieren").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    .help("Mit gedrückter Wahltaste wechselt der Pinsel kurz.")
+                    LabeledContent("Größe") { Slider(value: $session.brushRadius, in: 0.005...0.25).labelsHidden() }
+                    LabeledContent("Weiche Kante") { Slider(value: $session.brushSoftness, in: 0...1).labelsHidden() }
+                    Toggle("Fläche rot zeigen", isOn: Binding { session.showsMask ?? !mask.hasEffect } set: { session.showsMask = $0 })
+                }
+                Toggle("Umkehren", isOn: Binding { mask.isInverted } set: { value in session.changeMask(model) { $0.isInverted = value }; session.commit("Maske umkehren", model) })
+                    .help("Wirkt überall außer auf der gemalten Fläche")
+                maskSlider("Belichtung", \.exposure, in: -3...3, digits: 2)
+                maskSlider("Kontrast", \.contrast)
+                maskSlider("Temperatur", \.temperature)
+                maskSlider("Sättigung", \.saturation)
+                HStack {
+                    Button("Neue Maske") { session.addMask(model) }
+                    Button("Maske löschen") { session.removeMask(model) }
+                }
+            } else {
+                Button("Maske malen") { session.addMask(model) }.help("Eine Fläche ausmalen und nur dort ändern")
+            }
+        }
+    }
+
+    private func maskSlider(_ title: String, _ path: WritableKeyPath<BrushMask, Double>, in range: ClosedRange<Double> = -100...100, digits: Int = 0) -> some View {
+        AdjustmentSlider(title: title, range: range, neutral: 0, digits: digits,
+                         value: Binding { session.mask?[keyPath: path] ?? 0 } set: { value in session.changeMask(model) { $0[keyPath: path] = value } }) {
+            session.commit("Maske", model)
+        }
+    }
+
+    private func toneSlider(_ title: String, _ path: WritableKeyPath<ToneColor, Double>, in range: ClosedRange<Double> = -100...100, swatch: Color? = nil) -> some View {
+        AdjustmentSlider(title: title, range: range, neutral: 0, digits: 0, swatch: swatch,
+                         value: Binding { session.draft.grading[keyPath: tone][keyPath: path] } set: { value in session.change(model) { $0.grading[keyPath: tone][keyPath: path] = value } }) {
+            session.commit(title, model)
+        }
+    }
+
+    private func tool(_ tool: EditSession.Tool) -> Binding<Bool> { Binding { session.tool == tool } set: { session.tool = $0 ? tool : .none } }
+
+    private func setWhiteBalance(_ temperature: Double, _ tint: Double) {
+        session.change(model) { ($0.temperature, $0.tint) = (temperature, tint) }
+        session.commit("Weißabgleich", model)
+    }
+
+    private func reframe(_ label: String, _ body: (inout Adjustments) -> Void) {
+        session.change(model, body)
+        session.commit(label, model)
+    }
+
+    /// Size of the photo as it is turned.
+    private var size: (width: Int, height: Int)? {
+        model.photo.flatMap { photo in photo.height > 0 && photo.width > 0 ? session.draft.isOnItsSide ? (photo.height, photo.width) : (photo.width, photo.height) : nil }
     }
 
     private func slider(_ title: String, _ path: WritableKeyPath<Adjustments, Double>, in range: ClosedRange<Double> = -100...100,
@@ -360,14 +583,14 @@ private struct EditInspector: View {
     /// Frames are centered on the subject at first and can then be moved.
     private var cropShape: Binding<SocialCrop?> {
         Binding {
-            guard session.draft.crop != .full, let photo = model.photo, photo.height > 0 else { return nil }
-            let aspect = session.draft.crop.width * Double(photo.width) / (session.draft.crop.height * Double(photo.height))
+            guard session.draft.crop != .full, let size else { return nil }
+            let aspect = session.draft.crop.width * Double(size.width) / (session.draft.crop.height * Double(size.height))
             return SocialCrop.allCases.first { abs($0.aspect - aspect) < 0.01 }
         } set: { shape in
-            guard let photo = model.photo else { return }
-            let scores = model.data.scores[photo.id]
+            guard let photo = model.photo, let size else { return }
+            let scores = model.data.scores[photo.id], focus = session.draft.turned(x: scores?.focusX ?? 0.5, y: scores?.focusY ?? 0.5)
             session.change(model) {
-                $0.crop = shape?.rect(width: photo.width, height: photo.height, focusX: scores?.focusX ?? 0.5, focusY: scores?.focusY ?? 0.5) ?? .full
+                $0.crop = shape?.rect(width: size.width, height: size.height, focusX: focus.x, focusY: focus.y) ?? .full
             }
             session.commit("Zuschnitt", model)
         }
@@ -389,6 +612,8 @@ private struct AdjustmentSlider: View {
     let range: ClosedRange<Double>
     let neutral: Double
     let digits: Int
+    /// The color a slider stands for.
+    var swatch: Color?
     @Binding var value: Double
     let commit: () -> Void
 
@@ -397,6 +622,7 @@ private struct AdjustmentSlider: View {
             HStack {
                 Text(title)
                 Spacer()
+                if let swatch { Circle().fill(swatch).frame(width: 12, height: 12).accessibilityHidden(true) }
                 Text(value.formatted(.number.precision(.fractionLength(digits)))).monospacedDigit().foregroundStyle(.secondary)
             }
             .contentShape(.rect)
