@@ -200,6 +200,8 @@ public final class ProjectStore: Sendable {
                 t.primaryKey(["shareID", "photoID"])
             }
         }
+        // Panoramas are new. Groups hold nothing the user entered and are built again when the project is processed.
+        migrator.registerMigration("4") { db in try db.execute(sql: "DELETE FROM groups") }
         return migrator
     }
 

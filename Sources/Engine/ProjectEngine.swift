@@ -14,6 +14,7 @@
 @_exported import WebServer
 import CoreImage
 import Foundation
+import Synchronization
 import ImageIO
 
 /// Connects the modules: everything the app and the command line tool do with a project.
@@ -149,7 +150,28 @@ public final class ProjectEngine: Sendable {
     public func regroup(settings: GroupingSettings = .init()) throws {
         let snapshot = try store.snapshot(), embeddings = try store.embeddings()
         let items = snapshot.photos.map { GroupingItem(photo: $0, scores: snapshot.scores[$0.id], embedding: embeddings[$0.id]) }
-        try store.replaceGroups(Grouping.groups(for: items, settings: settings))
+        try store.replaceGroups(Grouping.groups(for: items, shifts: shifts(for: Grouping.panCandidates(in: items, settings: settings)), settings: settings))
+    }
+
+    /// Measures how far the view moved between neighboring photos, to recognize panoramas.
+    private func shifts(for pairs: [(previous: String, next: String)]) -> [String: ImageShift] {
+        guard !pairs.isEmpty else { return [:] }
+        let result = Mutex<[String: ImageShift]>([:]), previews = previews
+        DispatchQueue.concurrentPerform(iterations: pairs.count) { index in
+            autoreleasepool {
+                let pair = pairs[index]
+                guard let first = previews.load(pair.previous, .thumbnail).flatMap(ShiftImage.init), let second = previews.load(pair.next, .thumbnail).flatMap(ShiftImage.init),
+                      let shift = first.shift(to: second) else { return }
+                result.withLock { $0[pair.next] = shift }
+            }
+        }
+        return result.withLock { $0 }
+    }
+
+    /// Where the subject of a photo without faces is, for a close look at it.
+    public func subject(of photoID: String) async -> UnitRect? {
+        guard let image = previews.load(photoID, .preview) else { return nil }
+        return await SubjectFinder.find(in: image)
     }
 
     private func buildPreview(_ photo: Photo, root: Source?) throws {

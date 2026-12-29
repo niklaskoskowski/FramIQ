@@ -5,19 +5,39 @@ import SwiftUI
 struct AutoCullSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
+    private enum Amount: String { case series, target }
     @AppStorage("genreProfile") private var profile = GenreProfile.balanced
+    @AppStorage("cullAmount") private var amount = Amount.series
+    @State private var target = 0
     @State private var settings = CullSettings(profile: .balanced)
     @State private var proposals: [Proposal] = []
 
     var body: some View {
-        let kept = proposals.count { $0.verdict == .keep }
+        let own = amount == .target ? model.kept.count { model.decision($0).byUser } : 0
+        let kept = proposals.count { $0.verdict == .keep } + own
+        let total = model.data.photos.count
         let rejected = proposals.filter { $0.verdict == .reject }
         VStack(spacing: 0) {
             Form {
                 Section {
-                    Picker("Art des Shootings", selection: $profile) { ForEach(GenreProfile.allCases) { Text($0.title).tag($0) } }
-                    Slider(value: $settings.strictness, in: 0...100) { Text("Strenge") } minimumValueLabel: { Text("Mehr behalten") } maximumValueLabel: { Text("Nur die besten") }
-                    Stepper("Mindestens \(settings.minimumKept) pro Serie", value: $settings.minimumKept, in: 1...10)
+                    Picker("Behalten", selection: $amount) {
+                        Text("Die besten jeder Serie").tag(Amount.series)
+                        Text("Feste Anzahl").tag(Amount.target)
+                    }
+                    .pickerStyle(.segmented)
+                    if amount == .target {
+                        LabeledContent("Anzahl") {
+                            Slider(value: Binding { Double(target) } set: { target = Int($0) }, in: 1...Double(max(total, 2))).labelsHidden().frame(width: 260)
+                            TextField("Anzahl", value: Binding { target } set: { target = min(max($0, 1), max(total, 1)) }, format: .number).labelsHidden().frame(width: 64).multilineTextAlignment(.trailing)
+                            Text("von \(total)").foregroundStyle(.secondary).monospacedDigit()
+                        }
+                        .help("Verteilt die Fotos auf alle Szenen. Was du schon behalten hast, zählt mit. Belichtungsreihen und Panoramen bleiben vollständig.")
+                        if kept > target { Label("\(kept) Fotos sind schon fest dabei", systemImage: "exclamationmark.triangle") }
+                    } else {
+                        Picker("Art des Shootings", selection: $profile) { ForEach(GenreProfile.allCases) { Text($0.title).tag($0) } }
+                        Slider(value: $settings.strictness, in: 0...100) { Text("Strenge") } minimumValueLabel: { Text("Mehr behalten") } maximumValueLabel: { Text("Nur die besten") }
+                        Stepper("Mindestens \(settings.minimumKept) pro Serie", value: $settings.minimumKept, in: 1...10)
+                    }
                 }
                 Section("Wird abgelehnt") {
                     if rejected.isEmpty { Text("Kein Foto").foregroundStyle(.secondary) }
@@ -47,10 +67,14 @@ struct AutoCullSheet: View {
             .padding(20)
         }
         .frame(width: 640)
-        .onAppear { settings = CullSettings(profile: profile); proposals = model.proposals(settings: settings) }
+        .onAppear { settings = CullSettings(profile: profile); target = max(total * 3 / 10, 1); update() }
         .onChange(of: profile) { settings = CullSettings(profile: profile) }
-        .onChange(of: settings) { proposals = model.proposals(settings: settings) }
+        .onChange(of: settings) { update() }
+        .onChange(of: amount) { update() }
+        .onChange(of: target) { update() }
     }
+
+    private func update() { proposals = amount == .target ? model.proposals(target: target) : model.proposals(settings: settings) }
 }
 
 struct CopyCardSheet: View {

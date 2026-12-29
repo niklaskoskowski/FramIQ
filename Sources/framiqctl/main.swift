@@ -43,7 +43,7 @@ do {
         let photos = Dictionary(uniqueKeysWithValues: snapshot.photos.map { ($0.id, $0) })
         for group in snapshot.groups {
             print("\n\(group.kind.rawValue) (\(group.photoIDs.count))")
-            guard group.kind == .burst || group.kind == .bracket else {
+            guard GroupKind.series.contains(group.kind) else {
                 print("  " + group.photoIDs.compactMap { photos[$0]?.baseName }.joined(separator: " "))
                 continue
             }

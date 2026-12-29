@@ -13,6 +13,10 @@ public struct GroupingSettings: Sendable, Hashable {
     public var sceneGap: TimeInterval = 20 * 60
     public var bracketGap: TimeInterval = 3
     public var bracketMinimum = 3
+    public var panoramaGap: TimeInterval = 10
+    public var panoramaMinimum = 3
+    /// Measured: artificial pans reach 0.75 to 0.97, other neighboring photos rarely more than 0.6.
+    public var panoramaMatch = 0.72
     public init() {}
 }
 
@@ -20,32 +24,39 @@ public struct GroupingItem: Sendable {
     public var id: String
     public var time: Date?
     public var camera: String
+    /// Focal length and picture size. A pan keeps both.
+    public var framing: String
     public var ev: Double?
     public var hash: UInt64?
     public var vector: [Float]?
 
-    public init(id: String, time: Date?, camera: String = "", ev: Double? = nil, hash: UInt64? = nil, vector: [Float]? = nil) {
-        self.id = id; self.time = time; self.camera = camera; self.ev = ev; self.hash = hash
+    public init(id: String, time: Date?, camera: String = "", framing: String = "", ev: Double? = nil, hash: UInt64? = nil, vector: [Float]? = nil) {
+        self.id = id; self.time = time; self.camera = camera; self.framing = framing; self.ev = ev; self.hash = hash
         self.vector = vector.map(Similarity.normalized)
     }
 
     public init(photo: Photo, scores: Scores?, embedding: Embedding?) {
         self.init(id: photo.id, time: photo.capturedAt,
                   camera: [photo.cameraMake, photo.cameraModel].compactMap(\.self).joined(separator: " "),
+                  framing: "\(photo.focalLength ?? 0) \(photo.width) \(photo.height)",
                   ev: photo.exposureValue, hash: scores?.imageHash.map(UInt64.init(bitPattern:)), vector: embedding?.values)
     }
 }
 
 public enum Grouping {
-    /// Every photo ends up in exactly one burst or bracket (possibly alone) and one scene.
+    /// Every photo ends up in exactly one burst, bracket or panorama (possibly alone) and one scene.
     /// `similar` and `duplicate` groups exist only where there are at least two photos.
-    public static func groups(for items: [GroupingItem], settings: GroupingSettings = .init()) -> [PhotoGroup] {
+    /// - Parameter shifts: how far the view moved since the photo before, for the photos named by `panCandidates`.
+    public static func groups(for items: [GroupingItem], shifts: [String: ImageShift] = [:], settings: GroupingSettings = .init()) -> [PhotoGroup] {
         let sorted = chronological(items)
         let brackets = brackets(in: sorted, settings: settings)
         let bracketed = Set(brackets.flatMap(\.self))
-        let bursts = bursts(in: sorted.filter { !bracketed.contains($0.id) }, settings: settings)
+        let panoramas = panoramas(in: sorted.filter { !bracketed.contains($0.id) }, shifts: shifts, settings: settings)
+        let sets = bracketed.union(panoramas.flatMap(\.self))
+        let bursts = bursts(in: sorted.filter { !sets.contains($0.id) }, settings: settings)
         return bursts.map { PhotoGroup(kind: .burst, photoIDs: $0) }
             + brackets.map { PhotoGroup(kind: .bracket, photoIDs: $0) }
+            + panoramas.map { PhotoGroup(kind: .panorama, photoIDs: $0) }
             + similar(in: sorted, settings: settings).map { PhotoGroup(kind: .similar, photoIDs: $0) }
             + duplicates(in: sorted, settings: settings).map { PhotoGroup(kind: .duplicate, photoIDs: $0) }
             + scenes(in: sorted, settings: settings).map { PhotoGroup(kind: .scene, photoIDs: $0) }
@@ -114,6 +125,53 @@ public enum Grouping {
         guard let low = steps.min(), let high = steps.max() else { return false }
         // Real shutter speeds are rounded (1/125 instead of 1/128), hence the tolerance.
         return low >= 0.5 && high - low <= 0.25
+    }
+
+    /// Neighboring photos that could belong to one pan, as far as the camera data tells.
+    public static func panCandidates(in items: [GroupingItem], settings: GroupingSettings = .init()) -> [(previous: String, next: String)] {
+        perCamera(chronological(items)).flatMap { shots in
+            var result: [(previous: String, next: String)] = [], run: [(previous: String, next: String)] = []
+            for (a, b) in zip(shots, shots.dropFirst()) {
+                if let start = a.time, let end = b.time, end.timeIntervalSince(start) <= settings.panoramaGap, a.framing == b.framing { run.append((a.id, b.id)); continue }
+                if run.count + 1 >= settings.panoramaMinimum { result += run }
+                run = []
+            }
+            return run.count + 1 >= settings.panoramaMinimum ? result + run : result
+        }
+    }
+
+    /// At least three photos in a row that turn the camera the same way by similar steps.
+    static func panoramas(in sorted: [GroupingItem], shifts: [String: ImageShift], settings: GroupingSettings) -> [[String]] {
+        guard !shifts.isEmpty else { return [] }
+        func pan(_ item: GroupingItem) -> ImageShift? {
+            // A photo that also matches without being moved shows the same view again.
+            shifts[item.id].flatMap { $0.match >= settings.panoramaMatch && $0.match - $0.matchInPlace >= 0.2 ? $0 : nil }
+        }
+        func continues(_ a: ImageShift, _ b: ImageShift) -> Bool {
+            let long = hypot(a.x, a.y), next = hypot(b.x, b.y)
+            return (a.x * b.x + a.y * b.y) / (long * next) > 0.9 && max(long, next) <= 2 * min(long, next)
+        }
+        var result: [[String]] = []
+        for shots in perCamera(sorted) {
+            var current: [String] = [], last: ImageShift?
+            func finish() { if current.count >= settings.panoramaMinimum { result.append(current) } }
+            for (previous, item) in zip(shots, shots.dropFirst()) {
+                guard let own = pan(item), let start = previous.time, let end = item.time, end.timeIntervalSince(start) <= settings.panoramaGap else {
+                    finish(); (current, last) = ([], nil)
+                    continue
+                }
+                if let last, continues(last, own) { current.append(item.id) } else {
+                    let taken = current.count >= settings.panoramaMinimum
+                    finish()
+                    // The last frame of a finished pan does not start the next one.
+                    if taken { (current, last) = ([], nil); continue }
+                    current = [previous.id, item.id]
+                }
+                last = own
+            }
+            finish()
+        }
+        return result
     }
 
     static func similar(in items: [GroupingItem], settings: GroupingSettings) -> [[String]] {

@@ -139,6 +139,9 @@ private struct CullInspector: View {
                     if let suggestion = decision.reason ?? model.proposal(for: photo.id)?.reason.text {
                         LabeledContent("Vorschlag") { Text(suggestion).multilineTextAlignment(.trailing) }
                     }
+                    if let warning = model.warnings[photo.id] {
+                        Label(warning.text, systemImage: "exclamationmark.triangle").help("Es gibt kein besseres Foto davon.")
+                    }
                     LabeledContent("Sterne") { StarRating(stars: decision.stars) { model.rate($0) } }
                 }
                 let answers = model.data.picks.filter { $0.photoID == photo.id && ($0.isLiked || !$0.comment.isEmpty) }
@@ -155,6 +158,8 @@ private struct CullInspector: View {
                 CaptionSection(photoID: photo.id)
                 if let faces = model.data.faces[photo.id], !faces.isEmpty {
                     Section("Gesichter") { FaceStrip(photoID: photo.id, faces: faces) }
+                } else if let subject = model.subjects[photo.id] ?? nil {
+                    Section("Motiv") { SubjectPicture(photoID: photo.id, subject: subject) }
                 }
                 if let scores = model.data.scores[photo.id] {
                     Section("Bewertung") {
@@ -176,6 +181,7 @@ private struct CullInspector: View {
                 }
             }
             .formStyle(.grouped)
+            .task(id: "\(photo.id)\(model.data.scores[photo.id] != nil)") { await model.findSubject(of: photo.id) }
         }
     }
 
@@ -256,6 +262,37 @@ private struct StarRating: View {
                     .foregroundStyle(star <= stars ? .primary : .tertiary)
                     .accessibilityLabel("\(star) Sterne")
             }
+        }
+    }
+}
+
+/// A close look at an animal, a product or anything else without a face.
+private struct SubjectPicture: View {
+    @Environment(AppModel.self) private var model
+    let photoID: String
+    let subject: UnitRect
+    @State private var image: CGImage?
+
+    var body: some View {
+        Button { model.show(subject) } label: {
+            ZStack {
+                Rectangle().fill(.quaternary)
+                if let crop { Image(decorative: crop, scale: 1).resizable().scaledToFit() }
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 150)
+            .clipShape(.rect(cornerRadius: 8))
+        }
+        .buttonStyle(.plain)
+        .help("In voller Größe ansehen")
+        .accessibilityLabel("Motiv in voller Größe ansehen")
+        .task(id: photoID) { image = await model.thumbnails.image(photoID, .preview) }
+    }
+
+    private var crop: CGImage? {
+        image.flatMap { image in
+            let width = Double(image.width), height = Double(image.height)
+            return image.cropping(to: CGRect(x: subject.x * width, y: subject.y * height, width: subject.width * width, height: subject.height * height).integral)
         }
     }
 }

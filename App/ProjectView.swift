@@ -64,23 +64,26 @@ struct GroupSidebar: View {
     var body: some View {
         @Bindable var model = model
         List(selection: $model.groupID) {
-            Section {
-                ForEach(model.groups) { GroupRow(group: $0).tag($0.id) }
-            } header: {
-                HStack {
-                    Picker("Gruppieren", selection: $model.grouping) {
-                        ForEach(AppModel.GroupingView.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                    }
-                    Spacer()
-                    Picker("Filter", selection: $model.filter) {
-                        ForEach(AppModel.Filter.allCases.filter { $0 != .picked || !model.clientChoice.isEmpty || model.filter == .picked }, id: \.self) { Text($0.rawValue).tag($0) }
-                    }
+            ForEach(model.groups) { GroupRow(group: $0).tag($0.id) }
+        }
+        .scrollEdgeEffectStyle(.hard, for: .top)
+        // Not a section header: a list merges the controls there into one text for VoiceOver.
+        .safeAreaBar(edge: .top, spacing: 0) {
+            HStack {
+                Picker("Gruppieren", selection: $model.grouping) {
+                    ForEach(model.groupings, id: \.self) { Text($0.rawValue).tag($0) }
                 }
-                .labelsHidden()
-                .pickerStyle(.menu)
-                .buttonStyle(.borderless)
-                .fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                Picker("Filter", selection: $model.filter) {
+                    ForEach(model.filters, id: \.self) { Text($0.rawValue).tag($0) }
+                }
             }
+            .labelsHidden()
+            .pickerStyle(.menu)
+            .buttonStyle(.borderless)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 4)
         }
         .overlay {
             if model.groups.isEmpty, !model.data.photos.isEmpty { Text("Keine Fotos").foregroundStyle(.secondary) }
@@ -98,9 +101,12 @@ private struct GroupRow: View {
         HStack(spacing: 10) {
             Thumbnail(photoID: cover).frame(width: 60, height: 40)
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).lineLimit(1)
+                Text(model.moments[group.id]?.rawValue ?? title).lineLimit(1)
                 HStack(spacing: 8) {
-                    if model.spansSeveralDays, let date { Text(date, format: .dateTime.hour().minute()) }
+                    if let date {
+                        if model.moments[group.id] != nil { Text(date, format: model.spansSeveralDays ? .dateTime.day().month().hour().minute() : .dateTime.hour().minute()) }
+                        else if model.spansSeveralDays { Text(date, format: .dateTime.hour().minute()) }
+                    }
                     if group.photoIDs.count > 1 { Text("\(group.photoIDs.count) Fotos") }
                 }
                 .font(.caption).foregroundStyle(.secondary)
@@ -108,6 +114,8 @@ private struct GroupRow: View {
             Spacer(minLength: 0)
             if group.kind == .bracket {
                 Image(systemName: "plusminus.circle").foregroundStyle(.secondary).help("Belichtungsreihe, wird immer behalten")
+            } else if group.kind == .panorama {
+                Image(systemName: "pano").foregroundStyle(.secondary).help("Panorama, wird immer behalten")
             }
             Image(systemName: "checkmark").foregroundStyle(.secondary).opacity(isDone ? 1 : 0)
                 .accessibilityLabel(isDone ? "Fertig ausgewählt" : "Offen")
@@ -119,7 +127,7 @@ private struct GroupRow: View {
     private var date: Date? { model.photos[group.photoIDs[0]]?.capturedAt }
     private var title: String {
         guard let date else { return model.photos[group.photoIDs[0]]?.baseName ?? "" }
-        return model.spansSeveralDays ? date.formatted(date: .abbreviated, time: .omitted) : date.formatted(date: .omitted, time: .shortened)
+        return model.spansSeveralDays ? date.formatted(.dateTime.day().month(.abbreviated).year(.twoDigits)) : date.formatted(date: .omitted, time: .shortened)
     }
 }
 

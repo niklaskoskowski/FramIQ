@@ -149,7 +149,24 @@ public struct Decision: Codable, Sendable, Hashable {
     }
 }
 
-public enum GroupKind: String, Codable, Sendable, CaseIterable { case burst, bracket, similar, duplicate, scene }
+public enum GroupKind: String, Codable, Sendable, CaseIterable {
+    case burst, bracket, panorama, similar, duplicate, scene
+    /// Every photo is in exactly one of these.
+    public static let series: Set<GroupKind> = [.burst, .bracket, .panorama]
+    /// Frames that only work together, so none of them is ever rejected by the app.
+    public var isSet: Bool { self == .bracket || self == .panorama }
+}
+
+/// How far the view moved between two photos taken with the same lens.
+public struct ImageShift: Sendable, Hashable {
+    /// Share of the picture's width and height; positive when the camera turned right or down.
+    public var x, y: Double
+    /// How well the photos match where they overlap, −1…1.
+    public var match: Double
+    /// The same without moving them.
+    public var matchInPlace: Double
+    public init(x: Double, y: Double, match: Double, matchInPlace: Double) { self.x = x; self.y = y; self.match = match; self.matchInPlace = matchInPlace }
+}
 
 public struct PhotoGroup: Codable, Sendable, Hashable, Identifiable {
     public var id: String

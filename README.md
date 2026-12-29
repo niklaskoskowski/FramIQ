@@ -10,9 +10,11 @@
 ## Was schon geht
 
 - **Import:** Ordner hinzufügen oder von der Karte kopieren, auf Wunsch mit Sicherungskopie. Jede Kopie wird per Prüfsumme bestätigt. RAW und JPEG zählen als ein Foto.
-- **Gruppen:** Serien, ähnliche Bilder, Duplikate, Szenen und Belichtungsreihen.
+- **Gruppen:** Serien, ähnliche Bilder, Duplikate, Szenen, Belichtungsreihen, Panoramen und Momente wie „Trauung“, „Feier“ oder „Rennen“.
 - **Bewertung:** Schärfe, Belichtung, Ästhetik, Gesichter und offene Augen. Jeder Vorschlag hat eine Begründung.
-- **Auto-Auswahl:** erst Vorschau, dann anwenden. Eigene Entscheidungen bleiben, Belichtungsreihen werden nie abgelehnt.
+- **Auto-Auswahl:** die besten jeder Serie oder eine feste Anzahl, verteilt über alle Szenen. Erst Vorschau, dann anwenden. Eigene Entscheidungen bleiben, Belichtungsreihen und Panoramen werden nie abgelehnt.
+- **Highlights und Warnungen:** zeigt die stärksten Fotos ohne Wiederholungen und markiert Fotos mit geschlossenen Augen, Unschärfe oder schlechter Belichtung, wenn es kein besseres gibt.
+- **Nahansicht:** springt auf das wichtigste Gesicht oder, wenn keines da ist, auf das Motiv.
 - **Galerie:** alle Fotos im Raster, nach Tag oder die besten zuerst, mit Mehrfachauswahl.
 - **Personen:** gruppiert Gesichter, du vergibst die Namen. Zeigt, von wem noch kein Foto behalten wurde. Pro Projekt einschaltbar und komplett löschbar.
 - **Suche:** nach Bildinhalt („Zelt“, „Rennwagen“), Bildtext, Text im Bild, Dateiname oder Person.
@@ -39,6 +41,7 @@
 
 - Die Auto-Auswahl trifft den eigenen Favoriten noch nicht zuverlässig. Vorschläge bitte prüfen.
 - Lachen oder Blinzeln kann als geschlossene Augen gelten.
+- Panoramen sind nur mit künstlichen Schwenks geprüft, Hochzeitsmomente nur mit künstlichen Beispielen. FramIQ hält Panoramen zusammen, setzt sie aber nicht zusammen.
 - Dieselbe Person kann in mehreren Gruppen landen, zum Beispiel mit Sonnenbrille oder im Profil. Zusammenführen geht per Ziehen.
 - Für Links an Kunden braucht der Mac eine öffentliche HTTPS-Adresse, zum Beispiel über Tailscale Funnel, und er muss wach bleiben. Getestet ist das mit einem Tunnel von Cloudflare, Tailscale selbst noch nicht. Die Galerie als Ordner braucht das nicht.
 - Bildtexte zählen auf macOS 26 nur Erkanntes auf. Ab macOS 27 beschreibt Apples lokales Sprachmodell das Foto; das ist noch ungeprüft.
@@ -60,6 +63,7 @@
 | 5 | Webserver für Handy und Kundenauswahl | nutzbar |
 | 6 | Eigenen Geschmack und Stil lernen | nutzbar, mit echten Bearbeitungen noch zu prüfen |
 | 7 | Retusche | nutzbar |
+| 8 | Momente, Panoramen, Highlights, Nahansicht | nutzbar, Panoramen und Hochzeiten mit echten Fotos noch zu prüfen |
 
 ## Installieren
 
@@ -83,7 +87,7 @@ Dann `FramIQ.xcodeproj` in Xcode öffnen und starten.
 | ← → | voriges oder nächstes Foto |
 | ↑ ↓ | behalten oder ablehnen |
 | 1–5 | Sterne |
-| Z | Lupe auf das wichtigste Gesicht |
+| Z | Lupe auf das wichtigste Gesicht oder Motiv |
 | C | 1, 2 oder 4 Fotos vergleichen |
 | Enter | Vorschläge der Serie bestätigen, weiter |
 | ⌘Z | widerrufen |
@@ -96,7 +100,7 @@ FramIQ is a native Mac app for culling, grading and exporting photos. Everything
 subscription. The app only goes online to check GitHub for updates (can be turned off) and to download the face model once,
 if you turn on people. The built-in web server is off until you turn it on. Originals are never changed. The interface is in German.
 
-**Status: early (0.1).** Culling (series, brackets, sharpness, faces, auto-cull with preview), color grading with `.cube`
+**Status: early (0.1).** Culling (series, brackets, panoramas, moments, sharpness, faces, auto-cull with preview or to a fixed number, highlights, warnings), color grading with `.cube`
 LUTs, lens correction, automatic exposure and white balance, scene matching, subject masks, face retouching, people, captions, search by
 content, a web view for culling on a phone, client galleries (link with PIN or offline folder), learning your own taste and
 style, portable project files (`.iq`) and export work. Auto-cull does not yet reliably pick your own favorite. RAW files

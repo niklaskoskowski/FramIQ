@@ -27,11 +27,14 @@ public struct CullSettings: Sendable, Hashable {
 }
 
 public enum CullReason: Sendable, Hashable {
-    case bracket, single, notAnalyzed, best, closeSecond, minimum, eyesClosed, lessSharp, badExposure, weaker
+    case bracket, panorama, single, notAnalyzed, target, overTarget, best, closeSecond, minimum, eyesClosed, lessSharp, badExposure, weaker
 
     public var text: String {
         switch self {
         case .bracket: "Teil einer Belichtungsreihe"
+        case .panorama: "Teil eines Panoramas"
+        case .target: "Gehört zu den besten Fotos für die Zielanzahl"
+        case .overTarget: "Über der Zielanzahl"
         case .single: "Einzelbild"
         case .notAnalyzed: "Konnte nicht bewertet werden, bitte prüfen"
         case .best: "Bestes Bild der Serie"
@@ -65,12 +68,12 @@ public enum AutoCull {
     /// Dry run. Changes nothing and never touches photos a person already decided on.
     public static func plan(groups: [PhotoGroup], scores: [String: Scores], decisions: [String: Decision],
                             settings: CullSettings, weights: ScoreWeights? = nil) -> [Proposal] {
-        groups.filter { $0.kind == .burst || $0.kind == .bracket }.flatMap { group -> [Proposal] in
+        groups.filter { GroupKind.series.contains($0.kind) }.flatMap { group -> [Proposal] in
             func isOpen(_ id: String) -> Bool { !(decisions[id]?.byUser ?? false) }
             func proposal(_ id: String, _ verdict: Verdict, _ reason: CullReason) -> Proposal {
                 Proposal(photoID: id, groupID: group.id, verdict: verdict, reason: reason)
             }
-            if group.kind == .bracket { return group.photoIDs.filter(isOpen).map { proposal($0, .keep, .bracket) } }
+            if group.kind.isSet { return group.photoIDs.filter(isOpen).map { proposal($0, .keep, group.kind == .bracket ? .bracket : .panorama) } }
             if group.photoIDs.count == 1 {
                 return group.photoIDs.filter(isOpen).map {
                     scores[$0] == nil ? proposal($0, .undecided, .notAnalyzed) : proposal($0, .keep, .single)

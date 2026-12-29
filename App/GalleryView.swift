@@ -70,6 +70,10 @@ struct GalleryView: View {
                     HStack {
                         if decision.stars > 0 { Label("\(decision.stars)", systemImage: "star.fill").foregroundStyle(.white).shadow(radius: 2) }
                         Spacer()
+                        if let warning = model.warnings[id], decision.verdict != .reject {
+                            Image(systemName: "exclamationmark.triangle.fill").symbolRenderingMode(.palette).foregroundStyle(.black, .yellow)
+                                .help(warning.text).accessibilityLabel(warning.text)
+                        }
                         if let symbol = decision.verdict.symbol {
                             Image(systemName: symbol).symbolRenderingMode(.palette).foregroundStyle(.white, decision.verdict.color)
                         }

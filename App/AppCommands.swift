@@ -82,7 +82,9 @@ extension AppModel {
     func toggleLoupe() {
         guard !viewport.isZoomed, let photoID else { viewport = Viewport(); return }
         let scores = data.scores[photoID]
-        viewport = Viewport(scale: .actualPixels, center: CGPoint(x: scores?.focusX ?? 0.5, y: scores?.focusY ?? 0.5))
+        if let subject = subjects[photoID] ?? nil { show(subject) }
+        else { viewport = Viewport(scale: .actualPixels, center: CGPoint(x: scores?.focusX ?? 0.5, y: scores?.focusY ?? 0.5)) }
     }
+    func show(_ subject: UnitRect) { viewport = Viewport(scale: .actualPixels, center: CGPoint(x: subject.midX, y: subject.midY)) }
     func cycleComparison() { compareCount = [1: 2, 2: 4][compareCount] ?? 1 }
 }

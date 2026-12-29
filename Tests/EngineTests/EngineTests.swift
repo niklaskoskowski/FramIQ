@@ -48,6 +48,33 @@ import Testing
         #expect(DemoShoot.bracket.allSatisfy { verdicts[$0] == .keep })
     }
 
+    /// Three overlapping views of one wide picture, two seconds apart.
+    @Test func panoramasAreKeptAsASet() async throws {
+        let pan = folder.appending(path: "pan"), names = ["PAN1", "PAN2", "PAN3"]
+        try FileManager.default.createDirectory(at: pan, withIntermediateDirectories: true)
+        let source = try #require(CGImageSourceCreateWithURL(photos.appending(path: DemoShoot.burst[0] + ".JPG") as CFURL, nil))
+        let wide = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        for (index, name) in names.enumerated() {
+            let view = try #require(wide.cropping(to: CGRect(x: 100 + index * 480, y: 400, width: 1200, height: 800)))
+            let target = try #require(CGImageDestinationCreateWithURL(pan.appending(path: name + ".JPG") as CFURL, "public.jpeg" as CFString, 1, nil))
+            CGImageDestinationAddImage(target, view, [kCGImagePropertyExifDictionary: [kCGImagePropertyExifDateTimeOriginal: "2026:06:21 10:00:0\(index * 2)", kCGImagePropertyExifFocalLength: 35] as [CFString: Any]] as CFDictionary)
+            #expect(CGImageDestinationFinalize(target))
+        }
+        let engine = ProjectEngine(store: try .create(at: project))
+        #expect(try engine.addFolder(pan) == 3)
+        try await engine.process(mode: .maximum)
+        var snapshot = try engine.store.snapshot()
+        #expect(snapshot.groups.filter { $0.kind == .panorama }.map { $0.photoIDs.compactMap { self.names(snapshot)[$0] } } == [names])
+        let plan = AutoCull.plan(groups: snapshot.groups, scores: snapshot.scores, decisions: [:], settings: CullSettings(strictness: 100, minimumKept: 1))
+        #expect(plan.count == 3 && plan.allSatisfy { $0.verdict == .keep && $0.reason == .panorama })
+
+        // Projects from before a new kind of group come without groups and get them back.
+        try engine.store.replaceGroups([])
+        try await engine.process(mode: .maximum)
+        snapshot = try engine.store.snapshot()
+        #expect(snapshot.groups.contains { $0.kind == .panorama })
+    }
+
     @Test func resumesWhereItStopped() async throws {
         let engine = ProjectEngine(store: try .create(at: project))
         try engine.addFolder(photos)

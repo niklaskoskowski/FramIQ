@@ -15,8 +15,8 @@ struct PersonSummary: Identifiable, Hashable {
 @MainActor @Observable
 final class AppModel {
     enum Mode: String, CaseIterable { case gallery = "Galerie", cull = "Auswahl", people = "Personen", edit = "Bearbeiten", export = "Export" }
-    enum GroupingView: String, CaseIterable { case series = "Serien", similar = "Ähnliche", duplicates = "Duplikate", scenes = "Szenen" }
-    enum Filter: String, CaseIterable { case all = "Alle Fotos", undecided = "Offen", keep = "Behalten", reject = "Abgelehnt", starred = "Mit Sternen", picked = "Vom Kunden gewählt" }
+    enum GroupingView: String, CaseIterable { case series = "Serien", similar = "Ähnliche", duplicates = "Duplikate", scenes = "Szenen", moments = "Momente" }
+    enum Filter: String, CaseIterable { case all = "Alle Fotos", undecided = "Offen", keep = "Behalten", reject = "Abgelehnt", starred = "Mit Sternen", highlights = "Highlights", warned = "Mit Warnung", picked = "Vom Kunden gewählt" }
     enum Order: String, CaseIterable { case date = "Nach Datum", score = "Beste zuerst" }
     enum Sheet: Identifiable { case autoCull, copyCard, details; var id: Self { self } }
     /// Limits the photos to one person, shown inside the search field.
@@ -34,6 +34,13 @@ final class AppModel {
     private(set) var data = ProjectStore.Snapshot()
     private(set) var photos: [String: Photo] = [:]
     private(set) var groups: [PhotoGroup] = []
+    /// What was recognized in the groups of the grouping by moments.
+    private(set) var moments: [PhotoGroup.ID: Moment] = [:]
+    @ObservationIgnored private var momentGroups: [PhotoGroup] = []
+    /// Flaws of photos without a better alternative.
+    private(set) var warnings: [String: PhotoWarning] = [:]
+    /// Where the subject is in photos without faces, `.some(nil)` if there is none.
+    private(set) var subjects: [String: UnitRect?] = [:]
     private var summaries: [PersonSummary] = []
     /// With several shoots in one project, a time alone is ambiguous.
     private(set) var spansSeveralDays = false
@@ -101,6 +108,7 @@ final class AppModel {
         resumesAnalysis = false
         engine = nil
         data = .init(); photos = [:]; groups = []; summaries = []; visible = []
+        moments = [:]; momentGroups = []; warnings = [:]; subjects = [:]
         groupID = nil; photoID = nil; personID = nil
         search = ""; searchTokens = []
         mode = .gallery
@@ -460,19 +468,51 @@ final class AppModel {
         let dates = data.photos.compactMap(\.capturedAt)
         spansSeveralDays = dates.first.flatMap { first in dates.last.map { !Calendar.current.isDate(first, inSameDayAs: $0) } } ?? false
         updatePeople()
+        warnings = AutoCull.warnings(groups: data.groups, scores: data.scores, weights: learned.weights)
+        updateMoments()
         updateGroups()
+    }
+
+    private func updateMoments() {
+        let sections = Moments.sections(photos: data.photos, contents: data.contents)
+        let named = sections.contains { $0.moment != nil }
+        // The first photo names the group, so the selection survives a refresh.
+        momentGroups = named ? sections.map { PhotoGroup(id: "moment " + $0.photoIDs[0], kind: .scene, photoIDs: $0.photoIDs) } : []
+        moments = Dictionary(uniqueKeysWithValues: zip(momentGroups, sections).compactMap { group, section in section.moment.map { (group.id, $0) } })
+        if !named, grouping == .moments { grouping = .scenes }
+    }
+
+    /// Hides groupings that would be empty.
+    var groupings: [GroupingView] { GroupingView.allCases.filter { $0 != .moments || !moments.isEmpty } }
+    var filters: [Filter] {
+        Filter.allCases.filter { option in
+            switch option {
+            case _ where option == filter: true
+            case .picked: !clientChoice.isEmpty
+            case .warned: !warnings.isEmpty
+            case .highlights: !data.scores.isEmpty
+            default: true
+            }
+        }
     }
 
     private func updateGroups() {
         let kinds: Set<GroupKind> = switch grouping {
-        case .series: [.burst, .bracket]
+        case .series: GroupKind.series
         case .similar: [.similar]
         case .duplicates: [.duplicate]
         case .scenes: [.scene]
+        case .moments: []
         }
         let order = Dictionary(uniqueKeysWithValues: data.photos.enumerated().map { ($1.id, $0) })
-        let verdict: Verdict? = switch filter { case .all: nil; case .undecided: .undecided; case .keep: .keep; case .reject: .reject; case .starred, .picked: nil }
-        let matches = matchesSearch(), needsStars = filter == .starred, picks = filter == .picked ? clientChoice : nil
+        let verdict: Verdict? = switch filter { case .all: nil; case .undecided: .undecided; case .keep: .keep; case .reject: .reject; case .starred, .highlights, .warned, .picked: nil }
+        let matches = matchesSearch(), needsStars = filter == .starred
+        let picks: Set<String>? = switch filter {
+        case .picked: clientChoice
+        case .warned: Set(warnings.keys)
+        case .highlights: Set(AutoCull.highlights(groups: data.groups, scores: data.scores, decisions: data.decisions, weights: learned.weights))
+        default: nil
+        }
         func isVisible(_ id: String) -> Bool {
             (matches?.contains(id) ?? true) && (verdict.map { decision(id).verdict == $0 } ?? true) && (!needsStars || decision(id).stars > 0)
                 && (picks?.contains(id) ?? true)
@@ -483,7 +523,7 @@ final class AppModel {
             visible.sort { (decision($0).stars, totals[$0]!) > (decision($1).stars, totals[$1]!) }
         }
         selection?.formIntersection(visible)
-        groups = data.groups.filter { kinds.contains($0.kind) }.compactMap { group in
+        groups = (grouping == .moments ? momentGroups : data.groups.filter { kinds.contains($0.kind) }).compactMap { group in
             var group = group
             group.photoIDs.removeAll { !isVisible($0) }
             return group.photoIDs.isEmpty ? nil : group
@@ -548,8 +588,12 @@ final class AppModel {
         AutoCull.plan(groups: data.groups, scores: data.scores, decisions: data.decisions, settings: settings, weights: learned.weights)
     }
 
+    func proposals(target: Int) -> [Proposal] {
+        AutoCull.plan(target: target, groups: data.groups, scores: data.scores, decisions: data.decisions, weights: learned.weights)
+    }
+
     func proposal(for photoID: String) -> Proposal? {
-        guard let group = data.groups.first(where: { ($0.kind == .burst || $0.kind == .bracket) && $0.photoIDs.contains(photoID) }) else { return nil }
+        guard let group = data.groups.first(where: { GroupKind.series.contains($0.kind) && $0.photoIDs.contains(photoID) }) else { return nil }
         return AutoCull.plan(groups: [group], scores: data.scores, decisions: data.decisions, settings: cullSettings, weights: learned.weights).first { $0.photoID == photoID }
     }
 
@@ -567,7 +611,7 @@ final class AppModel {
     func confirmSeries() {
         guard let group, let position = groups.firstIndex(of: group) else { return }
         let ids = Set(group.photoIDs)
-        let series = data.groups.filter { ($0.kind == .burst || $0.kind == .bracket) && !ids.isDisjoint(with: $0.photoIDs) }
+        let series = data.groups.filter { GroupKind.series.contains($0.kind) && !ids.isDisjoint(with: $0.photoIDs) }
         let plan = AutoCull.plan(groups: series, scores: data.scores, decisions: data.decisions, settings: cullSettings, weights: learned.weights)
             .filter { ids.contains($0.photoID) && $0.verdict != .undecided }
         save("Serie bestätigen", decisions: plan.map {
@@ -577,6 +621,13 @@ final class AppModel {
             return decision
         })
         if groups.indices.contains(position + 1) { groupID = groups[position + 1].id }
+    }
+
+    /// Faces are found while a photo is rated. Without one, the subject is looked for when the photo is opened.
+    func findSubject(of id: String) async {
+        guard subjects[id] == nil, data.scores[id] != nil, data.faces[id]?.isEmpty ?? true, let engine else { return }
+        let found = await engine.subject(of: id)
+        if !Task.isCancelled, self.engine === engine { subjects[id] = .some(found) }
     }
 
     func undo() { travel { try engine?.store.undo() ?? [] } }
