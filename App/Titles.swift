@@ -76,3 +76,12 @@ extension SkinCast {
         }
     }
 }
+
+extension LensCorrection.Source {
+    var help: String {
+        switch self {
+        case .file: "Entfernt Verzeichnung, Farbsäume und dunkle Ecken mit den Daten aus dem RAW."
+        case .database(let lens): "Entfernt Verzeichnung, Farbsäume und dunkle Ecken mit den Messdaten für das \(lens)."
+        }
+    }
+}

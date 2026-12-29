@@ -84,6 +84,8 @@ final class EditSession {
     @ObservationIgnored private var histogramTask: Task<Void, Never>?
 
     var hasCameraLook: Bool { opened?.look?.isReliable ?? false }
+    var lensSource: LensCorrection.Source? { opened?.developed.lens }
+    var isOpenedByLibRaw: Bool { opened?.developed.decoder == RAWDeveloper.libRawDecoder }
 
     func load(_ model: AppModel, isLog: Bool) async {
         guard let engine = model.engine, let photo = model.photo, let source = model.data.sources[photo.sourceID] else {
@@ -256,6 +258,10 @@ private struct EditInspector: View {
                 }
             }
             Section("Farbe") {
+                if session.isOpenedByLibRaw {
+                    Label("Farben können leicht abweichen", systemImage: "exclamationmark.triangle")
+                        .help("macOS kann dieses RAW nicht öffnen. FramIQ hat es mit LibRaw geöffnet und an das Bild der Kamera angeglichen.")
+                }
                 if let cast = session.cast {
                     Label(cast.text, systemImage: "exclamationmark.triangle").help("Passe Temperatur oder Tönung an. Farbiges Licht kann auch gewollt sein.")
                 }
@@ -310,6 +316,13 @@ private struct EditInspector: View {
                 Button("Farben von einem Bild übernehmen …") { model.importReference() }
                     .help("Erstellt eine LUT, die dieses Foto an die Farbstimmung eines anderen Bilds angleicht.")
                 Button("Look als LUT sichern …") { session.saveLUT(model) }.disabled(session.draft.isNeutral)
+            }
+            if let source = session.lensSource {
+                Section("Objektiv") {
+                    let keeps = binding(\.keepsLensErrors, "Objektivkorrektur")
+                    Toggle("Objektivfehler korrigieren", isOn: Binding { !keeps.wrappedValue } set: { keeps.wrappedValue = !$0 })
+                        .help(source.help)
+                }
             }
             Section("Zuschnitt") {
                 Picker("Format", selection: cropShape) {

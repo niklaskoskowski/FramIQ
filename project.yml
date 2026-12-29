@@ -29,6 +29,12 @@ targets:
         CODE_SIGN_STYLE: Manual
         ENABLE_HARDENED_RUNTIME: YES
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    entitlements:
+      path: App/FramIQ.entitlements
+      properties:
+        # LibRaw and Lensfun are libraries of their own that anyone may replace (LGPL). Without a developer
+        # certificate macOS would refuse to load them.
+        com.apple.security.cs.disable-library-validation: true
     info:
       path: App/Info.plist
       properties:

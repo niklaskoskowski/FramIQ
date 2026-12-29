@@ -102,7 +102,7 @@ public enum Retoucher {
 
 /// Exact arithmetic on opaque pictures. The built-in blend filters also add up opacity and clamp values.
 private enum Kernels {
-static let even = named("evened"), swap = named("swapped")
+    static let even = named("evened"), swap = named("swapped")
 
     static func apply(_ kernel: CIColorKernel?, _ arguments: [Any], like image: CIImage) -> CIImage {
         kernel?.apply(extent: image.extent, arguments: arguments) ?? image

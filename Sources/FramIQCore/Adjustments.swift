@@ -54,6 +54,8 @@ public struct Adjustments: Codable, Sendable, Hashable {
     public var eyeBrightness = 0.0
     public var teethWhitening = 0.0
     public var spots: [RetouchSpot] = []
+    /// Shows the photo as the lens drew it. Off by default, so lens errors are corrected wherever the lens is known.
+    public var keepsLensErrors = false
 
     public init() {}
     public static let linearCurve = [0, 0.25, 0.5, 0.75, 1]
@@ -71,6 +73,7 @@ public struct Adjustments: Codable, Sendable, Hashable {
         copy.crop = other.crop
         copy.straighten = other.straighten
         copy.spots = other.spots
+        copy.keepsLensErrors = other.keepsLensErrors
         return copy
     }
 }
@@ -93,6 +96,7 @@ extension Adjustments {
         try read(.backgroundSaturation, \.backgroundSaturation); try read(.backgroundBlur, \.backgroundBlur)
         try read(.skinSmoothing, \.skinSmoothing); try read(.eyeBrightness, \.eyeBrightness)
         try read(.teethWhitening, \.teethWhitening); try read(.spots, \.spots)
+        try read(.keepsLensErrors, \.keepsLensErrors)
         guard curve.count == Self.linearCurve.count, bands.count == HueBand.allCases.count else {
             throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Wrong number of curve points or color bands"))
         }

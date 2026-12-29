@@ -19,6 +19,14 @@ jobs:
           xcodebuild -project FramIQ.xcodeproj -scheme FramIQ -configuration Release -derivedDataPath build \
             -destination 'platform=macOS,arch=arm64' CURRENT_PROJECT_VERSION=${{ github.run_number }} build
           codesign --verify --deep --strict build/Build/Products/Release/FramIQ.app
+      # A valid signature does not mean that the app starts, for example if macOS refuses one of its libraries.
+      - name: Start app
+        run: |
+          build/Build/Products/Release/FramIQ.app/Contents/MacOS/FramIQ -learns NO -checksForUpdates NO > start.txt 2>&1 &
+          app=$!
+          sleep 15
+          if ! kill -0 $app; then cat start.txt; exit 1; fi
+          kill $app
           ditto -c -k --keepParent build/Build/Products/Release/FramIQ.app FramIQ.zip
       - uses: actions/upload-artifact@v7
         with:

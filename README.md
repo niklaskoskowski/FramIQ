@@ -18,6 +18,7 @@
 - **Suche:** nach Bildinhalt („Zelt“, „Rennwagen“), Bildtext, Text im Bild, Dateiname oder Person.
 - **Bildtexte:** Vorschläge aus erkannten Inhalten, Namen und Ort. Du kannst sie ändern und mit den Fotos exportieren.
 - **Automatisch korrigieren:** Belichtung und Weißabgleich, einzeln oder für alle behaltenen Fotos.
+- **Objektivkorrektur:** entfernt Verzeichnung, Farbsäume und dunkle Ecken bei RAWs, mit den Daten der Kamera oder den Messwerten von Lensfun.
 - **Szene angleichen:** überträgt den Look eines Fotos auf seine Szene und gleicht dabei Belichtung und Weißabgleich an.
 - **Retusche:** Haut glätten (Poren und Leberflecke bleiben), Augen und Zähne aufhellen, Flecken verdecken. Die Stärke lässt sich pro Person einstellen.
 - **Motiv und Hintergrund:** getrennt aufhellen, Hintergrund unscharf machen oder entsättigen.
@@ -44,21 +45,21 @@
 - Der eigene Stil ist nur mit künstlichen Beispielen getestet, noch nicht mit echten Bearbeitungen.
 - Retusche braucht ausreichend große, erkennbare Gesichter. Vorgeschlagene Flecken bitte prüfen, auch ein Haaransatz kann als Fleck gelten.
 - Die Suche kennt rund 1.300 Begriffe. Fachbegriffe und ganze Sätze versteht sie nicht.
-- RAWs öffnet Apples Decoder: RAW 9 ab macOS 27, sonst eine ältere Version. Kennt Apple die Kamera nicht, wird das Kamera-JPEG benutzt. Mit echten RAWs ist die App noch nicht getestet, nur mit künstlichen DNGs. RAW 9 ist auf einem echten Mac mit macOS 27 noch ungeprüft.
+- RAWs öffnet Apples Decoder: RAW 9 ab macOS 27, sonst eine ältere Version. Kennt Apple die Kamera nicht, übernimmt LibRaw; die Farben können dann leicht abweichen. Zuletzt bleibt das Kamera-JPEG.
+- Mit echten RAWs getestet sind Canon EOS R8 (CR3), Sony A7 III (ARW) und ein DNG der Fujifilm X100VI, alle auf macOS 26. RAF-Dateien von Fujifilm und RAW 9 auf einem echten Mac mit macOS 27 sind noch ungeprüft.
+- Die Objektivdatenbank ist von 2023. Fehlt ein Objektiv, korrigiert FramIQ nichts, statt zu raten.
 
 ## Geplant
 
 | Phase | Inhalt | Stand |
 |---|---|---|
 | 1 | Auswahl | nutzbar, Trefferquote noch zu verbessern |
-| 2 | Look und Export | nutzbar |
+| 2 | Look, Objektivkorrektur und Export | nutzbar |
 | 3 | Auto-Korrektur, Szenen angleichen | nutzbar |
 | 4 | Personen, Bildtexte, Suche | nutzbar |
 | 5 | Webserver für Handy und Kundenauswahl | nutzbar |
 | 6 | Eigenen Geschmack und Stil lernen | nutzbar, mit echten Bearbeitungen noch zu prüfen |
 | 7 | Retusche | nutzbar |
-
-Offen sind LibRaw für RAWs, die Apple nicht öffnet, und die Objektivkorrektur mit Lensfun. Für beides fehlen noch echte RAWs zum Testen.
 
 ## Installieren
 
@@ -96,10 +97,11 @@ subscription. The app only goes online to check GitHub for updates (can be turne
 if you turn on people. The built-in web server is off until you turn it on. Originals are never changed. The interface is in German.
 
 **Status: early (0.1).** Culling (series, brackets, sharpness, faces, auto-cull with preview), color grading with `.cube`
-LUTs, automatic exposure and white balance, scene matching, subject masks, face retouching, people, captions, search by
+LUTs, lens correction, automatic exposure and white balance, scene matching, subject masks, face retouching, people, captions, search by
 content, a web view for culling on a phone, client galleries (link with PIN or offline folder), learning your own taste and
-style, portable project files (`.iq`) and export work. Auto-cull does not yet reliably pick your own favorite, and RAW development has only been tested
-with synthetic DNG files. LibRaw as a fallback decoder and lens correction with Lensfun are still missing.
+style, portable project files (`.iq`) and export work. Auto-cull does not yet reliably pick your own favorite. RAW files
+are developed by Apple's decoder, or by LibRaw if macOS does not know the camera. Tested with real files from a Canon EOS R8,
+a Sony A7 III and a Fujifilm X100VI (DNG).
 
 **Install:** [FramIQ.zip](https://github.com/niklaskoskowski/FramIQ/releases/latest/download/FramIQ.zip) needs Apple silicon
 and macOS 26 or later. The app is not notarized, so macOS asks you to allow it under Privacy & Security.
@@ -117,6 +119,8 @@ and macOS 26 or later. The app is not notarized, so macOS asks you to allow it u
 | `PeopleKit` | finds the same person again (SFace on Metal) |
 | `CullingKit` | grouping, scoring, auto-cull (pure logic) |
 | `DevelopKit` | RAW, color, LUTs, crops, auto-correction, scene matching |
+| `LensKit` | lens correction (camera data, Lensfun) |
+| `RAWFallback` | opens RAW files with LibRaw |
 | `RetouchKit` | skin, eyes, teeth, spots |
 | `StyleKit` | learns taste and style, tested before use |
 | `CaptionKit` | captions from recognized facts |
@@ -124,6 +128,7 @@ and macOS 26 or later. The app is not notarized, so macOS asks you to allow it u
 | `ExportKit` | formats, metadata, watermark |
 | `UpdateKit` | finds, checks and installs new builds |
 | `PerformanceKit` | throttling by heat, memory and battery |
+| `Libraries` | LibRaw and Lensfun, replaceable (LGPL) |
 | `framiqctl` | command line: `demo`, `cull`, `evaluate`, `benchmark` |
 
 ## Lizenz / License

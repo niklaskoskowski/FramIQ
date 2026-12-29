@@ -1,6 +1,7 @@
 import Foundation
 import FramIQCore
 import ImageIO
+import RAWFallback
 
 public enum CameraMetadata {
     /// Fills in camera data. A file that cannot be read leaves the photo as it was.
@@ -26,6 +27,18 @@ public enum CameraMetadata {
                 let rotated = (number(all[kCGImagePropertyOrientation]) ?? 1) >= 5
                 (photo.width, photo.height) = rotated ? (size.1, size.0) : size
             }
+        }
+        // macOS does not know this RAW.
+        if photo.width == 0, let path = photo.rawPath, let info = try? LibRawFile(root.appending(path: path)).info() {
+            photo.capturedAt = photo.capturedAt ?? info.capturedAt
+            photo.cameraMake = photo.cameraMake ?? info.make
+            photo.cameraModel = photo.cameraModel ?? info.model
+            photo.lens = photo.lens ?? info.lens
+            photo.iso = photo.iso ?? info.iso
+            photo.aperture = photo.aperture ?? info.aperture
+            photo.shutter = photo.shutter ?? info.shutter
+            photo.focalLength = photo.focalLength ?? info.focalLength
+            (photo.width, photo.height) = (info.width, info.height)
         }
         return photo
     }

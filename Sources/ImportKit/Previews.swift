@@ -2,6 +2,7 @@ import CoreGraphics
 import Foundation
 import FramIQCore
 import ImageIO
+import RAWFallback
 import UniformTypeIdentifiers
 
 public struct PreviewStore: Sendable {
@@ -37,6 +38,10 @@ public struct PreviewStore: Sendable {
 public enum EmbeddedPreview {
     /// Upright preview of an image file, or the JPEG embedded in a RAW. Never develops a RAW.
     public static func load(_ url: URL, maxPixel: Int = PreviewStore.Size.preview.rawValue) -> CGImage? {
+        fromMacOS(url, maxPixel) ?? (FileKind(url: url) == .raw ? LibRawFile(url).preview(maxPixel: maxPixel) : nil)
+    }
+
+    private static func fromMacOS(_ url: URL, _ maxPixel: Int) -> CGImage? {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
         let fromImage = FileKind(url: url) == .image ? kCGImageSourceCreateThumbnailFromImageAlways : kCGImageSourceCreateThumbnailFromImageIfAbsent
         return CGImageSourceCreateThumbnailAtIndex(source, 0, [

@@ -5,6 +5,7 @@
 @_exported import ExportKit
 @_exported import FramIQCore
 @_exported import ImportKit
+@_exported import LensKit
 @_exported import PeopleKit
 @_exported import PerformanceKit
 @_exported import ProjectStore
@@ -171,20 +172,27 @@ public final class ProjectEngine: Sendable {
     public struct Opened: Sendable {
         public let developed: DevelopedImage
         public let look: CameraLook?
+        private func base(_ adjustments: Adjustments) -> CIImage { adjustments.keepsLensErrors ? developed.uncorrected ?? developed.image : developed.image }
         public func render(_ adjustments: Adjustments, lut: PreparedLUT?, aids: RenderAids = .none, applyCrop: Bool = true) -> CIImage {
-            Renderer.render(aids.retouched(developed.image, adjustments), adjustments, look: look, lut: lut, mask: aids.mask, applyCrop: applyCrop)
+            Renderer.render(aids.retouched(base(adjustments), adjustments), adjustments, look: look, lut: lut, mask: aids.mask, applyCrop: applyCrop)
         }
     }
 
     public func open(_ photo: Photo, source: Source, longEdge: Double? = nil, flat: Bool = false) throws -> Opened {
         let raw = photo.rawPath.map { source.url.appending(path: $0) }, jpeg = photo.jpegPath.map { source.url.appending(path: $0) }
-        let developed = try RAWDeveloper.open(raw: raw, jpeg: jpeg, pinned: photo.rawDecoder, longEdge: longEdge, flat: flat)
+        var developed = try RAWDeveloper.open(raw: raw, jpeg: jpeg, pinned: photo.rawDecoder, longEdge: longEdge, flat: flat)
         if photo.rawDecoder == nil { try store.setDecoder(developed.decoder, for: photo.id) }
         var look: CameraLook?
         if let raw, developed.decoder != RAWDeveloper.jpegDecoder, let reference = EmbeddedPreview.load(jpeg ?? raw, maxPixel: 512) {
             let scale = 512 / max(developed.image.extent.width, developed.image.extent.height)
             look = Renderer.cgImage(developed.image.transformed(by: CGAffineTransform(scaleX: scale, y: scale)))
                 .flatMap { CameraLook(raw: $0, jpeg: reference) }
+        }
+        // LibRaw knows no camera's colors and brightness. The camera JPEG shows how the photo is meant.
+        // Both start further apart than with Apple's decoder, so a larger remaining difference is normal.
+        if developed.decoder == RAWDeveloper.libRawDecoder, !flat, let own = look, own.error < 0.12 {
+            developed = developed.mapped(own.apply)
+            look = nil
         }
         return Opened(developed: developed, look: look)
     }

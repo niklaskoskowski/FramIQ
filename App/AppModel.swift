@@ -692,7 +692,7 @@ final class AppModel {
 
     // MARK: Updates
 
-    var checksForUpdates: Bool { UserDefaults.standard.object(forKey: "checksForUpdates") as? Bool ?? true }
+    var checksForUpdates: Bool { UserDefaults.standard.object(forKey: "checksForUpdates") == nil || UserDefaults.standard.bool(forKey: "checksForUpdates") }
 
     /// Looks for a newer build at launch and every six hours. Fails silently, for example when offline.
     func watchForUpdates() async {

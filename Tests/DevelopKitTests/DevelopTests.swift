@@ -1,4 +1,5 @@
 import CoreImage
+import DemoKit
 import FramIQCore
 import simd
 import Testing
@@ -141,6 +142,23 @@ struct SocialCropTests {
                 #expect(rect.y >= frame.y - 1e-9 && rect.y + rect.height <= frame.y + frame.height + 1e-9)
             }
         }
+    }
+}
+
+struct FallbackDecoderTests {
+    @Test func aPhotoStaysWithItsDecoder() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try DemoShoot.write(to: folder, width: 600)
+        let files = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: nil)?.compactMap { $0 as? URL } ?? []
+        let raw = try #require(files.first { $0.pathExtension == "DNG" })
+        #expect(try RAWDeveloper.open(raw: raw, jpeg: nil).decoder.hasPrefix("Apple RAW"))
+        let other = try RAWDeveloper.open(raw: raw, jpeg: nil, pinned: RAWDeveloper.libRawDecoder, longEdge: 200)
+        #expect(other.decoder == RAWDeveloper.libRawDecoder)
+        #expect(abs(other.image.extent.width - 200) <= 1)
+        // The demo camera has no lens in the database.
+        #expect(other.lens == nil && other.uncorrected == nil)
     }
 }
 

@@ -31,4 +31,10 @@ An update is installed only if its SHA-256 matches the one GitHub publishes for 
 and code signature are intact. Builds are signed ad hoc, so trust rests on GitHub and on write access to this repository,
 not on an Apple developer identity.
 
+macOS normally lets an app load only libraries signed by the same developer. FramIQ has to turn this check off
+(`disable-library-validation`), because it has no developer certificate and because its license requires that LibRaw and
+Lensfun can be replaced. A program that can already write into the app could therefore add its own code.
+
+RAW files macOS does not know are read by LibRaw, which runs inside of the app. Open such files only from sources you trust.
+
 Only the latest version is supported.

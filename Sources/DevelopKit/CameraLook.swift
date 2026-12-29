@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreImage
 import Foundation
 import simd
 
@@ -8,7 +9,9 @@ public struct CameraLook: Sendable {
     public let cube: ColorCube
     /// Average color error after the fit, 0…1. Large values mean RAW and JPEG do not belong together.
     public let error: Double
-    public var isReliable: Bool { error < 0.06 }
+    public var isReliable: Bool { error < 0.08 }
+
+    public func apply(to image: CIImage) -> CIImage { cube.apply(to: image, in: CGColorSpace(name: CGColorSpace.displayP3)!) }
 
     public init?(raw: CGImage, jpeg: CGImage) {
         // Small versions hide differences in lens correction between RAW and JPEG.
