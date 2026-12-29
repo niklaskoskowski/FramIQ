@@ -464,14 +464,20 @@ public final class ProjectStore: Sendable {
     public func activity(shareID: String) throws -> GalleryActivity { try db.read { db in try GalleryActivity.fetchOne(db, key: shareID) } ?? GalleryActivity(shareID: shareID) }
     public func save(_ activity: GalleryActivity) throws { try db.write { db in try activity.save(db) } }
 
-    /// Takes over what a web server collected.
+    /// Takes over what a web server collected. Never removes anything: a server that lost its data must not take the choices here with it.
     /// - Returns: whether anything is new.
     public func receive(_ picks: [ClientPick], _ activity: GalleryActivity) throws -> Bool {
         try db.write { db in
-            let known = try ClientPick.filter(Column("shareID") == activity.shareID).fetchAll(db)
-            guard try Set(known) != Set(picks) || GalleryActivity.fetchOne(db, key: activity.shareID) != activity else { return false }
-            try ClientPick.filter(Column("shareID") == activity.shareID).deleteAll(db)
-            for pick in picks { try pick.insert(db) }
+            let known = Set(try ClientPick.filter(Column("shareID") == activity.shareID).fetchAll(db)), before = try GalleryActivity.fetchOne(db, key: activity.shareID)
+            var activity = activity
+            if let before {
+                activity.visits = max(activity.visits, before.visits)
+                activity.lastVisit = [activity.lastVisit, before.lastVisit].compactMap(\.self).max()
+                activity.downloaded = before.downloaded + activity.downloaded.filter { !before.downloaded.contains($0) }
+            }
+            let new = picks.filter { !known.contains($0) }
+            guard !new.isEmpty || activity != before else { return false }
+            for pick in new { try pick.save(db) }
             try activity.save(db)
             return true
         }

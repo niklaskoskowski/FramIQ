@@ -179,6 +179,76 @@ final class Visitor: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
         if !server.isReal { #expect(!FileManager.default.fileExists(atPath: server.folder.appending(path: "galerie/\(server.site.store)/\(Site.closedName(share.token))").path)) }
     }
 
+    @Test func aGuestCannotGuessThePINOfTheClient() async throws {
+        let server = try await TestServer(), client = SiteClient(site: server.site, keys: server.keys), share = share { $0.guestPIN = "222222" }
+        try await publish(share, to: client)
+        let visitor = server.visitor(), login = "g=\(share.token)&p=login"
+        for number in 1...4 { let result = try await visitor.open(login, post: ["pin": "00000\(number)"]); #expect(result.status == 401) }
+        let guest = try await visitor.open(login, post: ["pin": "222222"]); #expect(guest.status == 204)
+        let fifth = try await visitor.open(login, post: ["pin": "000005"]); #expect(fifth.status == 429)
+        try await client.delete(token: share.token)
+    }
+
+    @Test func newPINsEndOldSessions() async throws {
+        let server = try await TestServer(), client = SiteClient(site: server.site, keys: server.keys), id = photos[0].id
+        var share = share { $0.guestPIN = "222222"; $0.download = .web; $0.downloadPIN = "333333" }
+        try await publish(share, to: client)
+        let g = "g=\(share.token)", visitor = server.visitor(), guest = server.visitor()
+        _ = try await visitor.open("\(g)&p=login", post: ["pin": "111111"]); _ = try await guest.open("\(g)&p=login", post: ["pin": "222222"]); _ = try await visitor.open("\(g)&p=unlock", post: ["pin": "333333"])
+        // The same PINs again change nothing.
+        try await client.publish(share, photos: photos)
+        let kept = try await visitor.open("\(g)&p=photos/\(id)/download"), looks = try await guest.open("\(g)&p=photos"); #expect(kept.status == 200 && looks.status == 200)
+        share.settings.guestPIN = "444444"; share.settings.downloadPIN = "555555"
+        try await client.publish(share, photos: photos)
+        let locked = try await visitor.open("\(g)&p=photos/\(id)/download"), stays = try await visitor.open("\(g)&p=photos"), out = try await guest.open("\(g)&p=photos")
+        #expect(locked.status == 403 && stays.status == 200 && out.status == 401)
+        share.pin = "666666"
+        try await client.publish(share, photos: photos)
+        let ended = try await visitor.open("\(g)&p=photos"); #expect(ended.status == 401)
+        try await client.delete(token: share.token)
+    }
+
+    @Test func deletedGalleriesStayDeleted() async throws {
+        let server = try await TestServer(), client = SiteClient(site: server.site, keys: server.keys), share = share()
+        try await publish(share, to: client)
+        try await client.delete(token: share.token)
+        // An upload that is still running.
+        await #expect(throws: SiteError.refused(410)) { try await publish(share, to: client) }
+        await #expect(throws: SiteError.refused(410)) { try await client.publish(share, photos: photos) }
+        #expect(try await client.files(token: share.token).isEmpty)
+    }
+
+    /// Only here, because it needs the files of the server.
+    @Test(.enabled(if: TestServer.real == nil)) func damageOnTheServerLosesNoChoices() async throws {
+        // Hosts switch such functions off.
+        let server = try await TestServer(settings: ["disable_functions=set_time_limit,disk_free_space,ini_set"]), client = SiteClient(site: server.site, keys: server.keys), share = share(), id = photos[0].id
+        #expect(try await client.check() == false)
+        try await publish(share, to: client)
+        let g = "g=\(share.token)", visitor = server.visitor(), state = server.folder.appending(path: "galerie/\(server.site.store)/\(Site.closedName(share.token))/state.php")
+        _ = try await visitor.open("\(g)&p=login", post: ["pin": "111111"]); _ = try await visitor.open("\(g)&p=photos/\(id)", post: ["isLiked": true, "comment": "Ja"])
+        let good = try Data(contentsOf: state)
+        try good.prefix(good.count - 5).write(to: state)
+        let refused = try await visitor.open("\(g)&p=login", post: ["pin": "111111"]); #expect(refused.status == 503)
+        await #expect(throws: SiteError.refused(503)) { try await client.status(tokens: [share.token]) }
+        try good.write(to: state)
+        #expect(try await client.status(tokens: [share.token])[share.token]?.picks[id]?.comment == "Ja")
+        let strict = try await TestServer(settings: ["disable_functions=flock"])
+        await #expect(throws: SiteError.lacks("flock")) { try await SiteClient(site: strict.site, keys: strict.keys).check() }
+        withExtendedLifetime(strict) {}
+    }
+
+    @Test(.enabled(if: TestServer.real == nil)) func signInWorksInFoldersWithUmlauts() async throws {
+        let server = try await TestServer(), client = SiteClient(site: server.site, keys: server.keys), share = share()
+        try await publish(share, to: client)
+        for name in ["für dich", "a,b"] {
+            try FileManager.default.createSymbolicLink(at: server.folder.appending(path: name), withDestinationURL: server.folder.appending(path: "galerie"))
+            var site = server.site
+            site.address = URL(string: server.site.address.absoluteString.replacing("galerie", with: name.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed)!))!
+            let visitor = Visitor(site), signedIn = try await visitor.open("g=\(share.token)&p=login", post: ["pin": "111111"]), photos = try await visitor.open("g=\(share.token)&p=photos")
+            #expect(signedIn.status == 204 && photos.status == 200, "\(name)")
+        }
+    }
+
     @Test func onlyThisMacMayChangeAnything() async throws {
         let server = try await TestServer(), client = SiteClient(site: server.site, keys: server.keys), share = share()
         await #expect(throws: SiteError.foreignKey) { try await SiteClient(site: server.site, keys: SiteKeys()).delete(token: share.token) }
@@ -219,6 +289,15 @@ final class Visitor: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
         #expect(try await client.files(token: share.token).count == 9)
         try await client.delete(token: share.token)
         #expect(try await client.files(token: share.token).isEmpty)
+    }
+
+    @Test(.enabled(if: TestServer.real == nil)) func unfinishedProjectsLeaveNothingBehind() async throws {
+        let server = try await TestServer(), client = SiteClient(site: server.site, keys: server.keys), folder = server.folder.appending(path: "galerie/\(server.site.store)/projects"), id = UUID().uuidString
+        try await client.store(project: id, name: "A", file: Data("1".utf8))
+        let name = try #require(FileManager.default.contentsOfDirectory(atPath: folder.path).first { $0.hasSuffix("-project.php") }).replacing(".php", with: "")
+        for sum in ["a", "b"] { try Data("x".utf8).write(to: folder.appending(path: "\(name).\(String(repeating: sum, count: 64)).part.php")) }
+        try await client.store(project: id, name: "A", file: Data("2".utf8))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["\(name).php"])
     }
 
     @Test func projectsAreEncrypted() async throws {

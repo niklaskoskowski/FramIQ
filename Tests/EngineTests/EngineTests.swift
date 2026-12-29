@@ -563,6 +563,10 @@ import Testing
         let snapshot = try engine.store.snapshot()
         #expect(snapshot.picks == [ClientPick(shareID: share.id, photoID: ids[1], isLiked: true, comment: "Dieses!")] && snapshot.activity[share.id]?.visits == 1)
 
+        // A server that lost its data does not take the choices here with it.
+        #expect(try engine.store.receive([], GalleryActivity(shareID: share.id)) == false)
+        #expect(try engine.store.snapshot().picks.count == 1 && engine.store.snapshot().activity[share.id]?.visits == 1)
+
         // A project goes to another Mac and becomes a new project there.
         try await engine.store(on: client)
         let stored = try #require(try await client.projects().first), copy = folder.appending(path: "vom Server.iq")

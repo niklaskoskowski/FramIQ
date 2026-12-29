@@ -11,9 +11,10 @@ const GUARD = '<?php exit; __halt_compiler();';
 const ALLOWED_FAILURES = 5;
 const SESSION = 43200;
 
-ini_set('display_errors', '0');
+// Some hosts switch off single functions, which then do not exist at all.
+if (function_exists('ini_set')) ini_set('display_errors', '0');
 // Several requests of one visitor at the same time are normal, a slow one should still end.
-set_time_limit(120);
+if (function_exists('set_time_limit')) set_time_limit(120);
 umask(0077);
 while (ob_get_level() > 0) ob_end_clean();
 header("Content-Security-Policy: default-src 'none'; img-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
@@ -40,7 +41,8 @@ $isSecure = (!empty($_SERVER['HTTPS']) && strtolower($_SERVER['HTTPS']) !== 'off
 $isLocal = in_array($_SERVER['REMOTE_ADDR'] ?? '', ['127.0.0.1', '::1'], true) && preg_match('/^(localhost|127\.0\.0\.1)(:\d+)?$/', $_SERVER['HTTP_HOST'] ?? '');
 
 if ($page === 'hello') {
-    answer(['framiq' => FRAMIQ, 'time' => time(), 'php' => PHP_VERSION, 'isSupported' => PHP_VERSION_ID >= 80100, 'hasSodium' => function_exists('sodium_crypto_sign_verify_detached')]);
+    $needed = ['sodium_crypto_sign_verify_detached', 'flock', 'random_bytes', 'password_hash', 'file_put_contents', 'rename', 'unlink', 'mkdir', 'fpassthru'];
+    answer(['framiq' => FRAMIQ, 'time' => time(), 'php' => PHP_VERSION, 'isSupported' => PHP_VERSION_ID >= 80100, 'missing' => array_values(array_filter($needed, function ($name) { return !function_exists($name); }))]);
 }
 if (PHP_VERSION_ID < 80100) finish(503);
 if (!$isSecure && !$isLocal) {
@@ -68,6 +70,14 @@ function read_json(string $file): ?array {
     return is_array($value) ? $value : null;
 }
 
+/// Like `read_json`, but a file that is there and cannot be read is not mistaken for an empty one. Otherwise choices of clients could be overwritten.
+function read_state(string $file): array {
+    $value = read_json($file);
+    clearstatcache();
+    if ($value === null && file_exists($file)) finish(503);
+    return $value ?? [];
+}
+
 /// Replaces the file in one step, so nobody reads half of it.
 function write_json(string $file, array $value): void {
     $new = $file . '.' . bin2hex(random_bytes(6)) . '.php';
@@ -80,13 +90,18 @@ function change(string $folder, string $name, callable $change) {
     $lock = @fopen("$folder/$name.lock.php", 'c');
     if (!$lock || !flock($lock, LOCK_EX)) finish(503);
     $file = "$folder/$name.php";
-    $value = read_json($file) ?? [];
+    $value = read_state($file);
     $before = $value;
     $result = $change($value);
     if ($value !== $before) write_json($file, $value);
     flock($lock, LOCK_UN);
     fclose($lock);
     return $result;
+}
+
+/// Parts of uploads that were never finished.
+function remove_parts(string $folder, string $name): void {
+    foreach (@scandir($folder) ?: [] as $file) if (strncmp($file, "$name.", strlen($name) + 1) === 0 && substr($file, -9) === '.part.php') @unlink("$folder/$file");
 }
 
 function remove_folder(string $folder): void {
@@ -125,8 +140,8 @@ if (strncmp($page, 'owner-', 6) === 0) {
     if (!sodium_crypto_sign_verify_detached(hex2bin($signature), $message, hex2bin(KEY))) finish(401);
     if (abs(time() - (int) $time) > 300) finish(401);
     if (!prepare_store()) answer(['problem' => 'write'], 507);
-    // Every signed request counts once.
-    $isNew = change(folder(), 'nonces', function (array &$known) use ($nonce) {
+    // Every signed request counts once. Deleting is the exception: it must work on a full disk, and doing it twice changes nothing.
+    $isNew = $page === 'owner-delete' || change(folder(), 'nonces', function (array &$known) use ($nonce) {
         $known = array_filter($known, function ($time) { return $time > time() - 700; });
         if (isset($known[$nonce])) return false;
         $known[$nonce] = time();
@@ -140,14 +155,16 @@ if (strncmp($page, 'owner-', 6) === 0) {
     $input = $page === 'owner-put' || $body === '' ? [] : json_decode($body, true);
     if (!is_array($input)) finish(400);
     $folder = folder($gallery);
+    // A deleted gallery never comes back, even if an upload is still running somewhere.
+    $grave = folder("deleted-$gallery.php");
+    $isDeleted = function () use ($grave): bool { clearstatcache(); return file_exists($grave); };
 
     switch (substr($page, 6)) {
     case 'check':
         // The Mac tries to read this file from outside.
         $mark = bin2hex(random_bytes(16));
         if (@file_put_contents(folder('test.php'), GUARD . $mark) === false) answer(['problem' => 'write'], 507);
-        $free = @disk_free_space(folder());
-        answer(['mark' => $mark, 'chunk' => largest_body(), 'free' => $free === false ? null : (int) $free]);
+        answer(['mark' => $mark, 'chunk' => largest_body()]);
 
     case 'files':
         $files = [];
@@ -158,6 +175,7 @@ if (strncmp($page, 'owner-', 6) === 0) {
     case 'put':
         $offset = (int) parameter('offset'); $total = (int) parameter('total'); $sum = parameter('sum');
         if ($gallery === '' || $name === '' || !preg_match('/^[0-9a-f]{64}$/', $sum) || $total < 1 || $offset < 0 || $offset + strlen($body) > $total) finish(400);
+        if ($isDeleted()) finish(410);
         if (!is_dir($folder) && !@mkdir($folder, 0700) && !is_dir($folder)) finish(507);
         // The checksum is part of the name, so an interrupted upload never continues with another version of the photo.
         $part = "$folder/$name.$sum.part.php";
@@ -175,6 +193,8 @@ if (strncmp($page, 'owner-', 6) === 0) {
         hash_update_stream($hash, $handle);
         if (!hash_equals($sum, hash_final($hash))) { @unlink($part); finish(422); }
         if (!@rename($part, "$folder/$name.php")) finish(507);
+        remove_parts($folder, $name);
+        if ($isDeleted()) { remove_folder($folder); finish(410); }
         answer(['size' => $size, 'isDone' => true]);
 
     case 'get':
@@ -183,6 +203,7 @@ if (strncmp($page, 'owner-', 6) === 0) {
 
     case 'publish':
         if ($gallery === '' || $gallery === 'projects' || !isset($input['title'], $input['pin'], $input['expires'], $input['photos'], $input['settings'])) finish(400);
+        if ($isDeleted()) finish(410);
         $needed = [];
         foreach ($input['photos'] as $photo) {
             array_push($needed, $photo['id'] . '-small', $photo['id'] . '-large');
@@ -190,12 +211,13 @@ if (strncmp($page, 'owner-', 6) === 0) {
         }
         $missing = array_values(array_filter($needed, function ($name) use ($folder) { return !is_file("$folder/$name.php"); }));
         if ($missing) answer(['missing' => $missing], 409);
-        // PINs are never stored readable.
-        foreach ([[&$input, 'pin'], [&$input['settings'], 'guestPIN'], [&$input['settings'], 'downloadPIN']] as $entry) {
-            if (isset($entry[0][$entry[1]])) $entry[0][$entry[1]] = password_hash((string) $entry[0][$entry[1]], PASSWORD_BCRYPT);
-        }
-        unset($entry);
+        // PINs are never stored readable. The same PIN keeps its hash, because sessions depend on it.
+        $old = read_state("$folder/gallery.php");
+        $hashed = function ($pin, $before): string { return is_string($before) && password_verify((string) $pin, $before) ? $before : password_hash((string) $pin, PASSWORD_BCRYPT); };
+        $input['pin'] = $hashed($input['pin'], $old['pin'] ?? null);
+        foreach (['guestPIN', 'downloadPIN'] as $key) if (isset($input['settings'][$key])) $input['settings'][$key] = $hashed($input['settings'][$key], $old['settings'][$key] ?? null);
         write_json("$folder/gallery.php", $input);
+        if ($isDeleted()) { remove_folder($folder); finish(410); }
         // Photos that are not part of the gallery any more do not stay here.
         $keep = array_flip($needed);
         foreach (@scandir($folder) ?: [] as $file) if (preg_match('/^(.+-(?:small|large|download))\.(?:[0-9a-f]{64}\.part\.)?php$/', $file, $parts) && (!isset($keep[$parts[1]]) || strpos($file, '.part.'))) @unlink("$folder/$file");
@@ -205,7 +227,7 @@ if (strncmp($page, 'owner-', 6) === 0) {
         $found = [];
         foreach ($input['galleries'] ?? [] as $id) {
             if (!is_string($id) || !preg_match('/^[0-9a-f]{40}$/', $id) || !is_file(folder($id) . '/gallery.php')) continue;
-            $state = read_json(folder($id) . '/state.php') ?? [];
+            $state = read_state(folder($id) . '/state.php');
             $found[$id] = ['visits' => $state['visits'] ?? 0, 'lastVisit' => $state['lastVisit'] ?? null, 'downloaded' => $state['downloaded'] ?? [], 'picks' => (object) ($state['picks'] ?? [])];
         }
         answer(['galleries' => (object) $found]);
@@ -219,7 +241,8 @@ if (strncmp($page, 'owner-', 6) === 0) {
 
     case 'delete':
         if ($gallery === '') finish(400);
-        if ($name !== '') @unlink("$folder/$name.php");
+        if ($name === '' && $gallery !== 'projects') @file_put_contents($grave, GUARD);
+        if ($name !== '') { @unlink("$folder/$name.php"); remove_parts($folder, $name); }
         elseif (is_dir($folder)) {
             // Closed at once, even if deleting takes a while.
             @unlink("$folder/gallery.php");
@@ -304,13 +327,16 @@ function visitor_input(): array {
     return $value;
 }
 
-/// Counts wrong attempts for everyone together: 1, 2, 4 … minutes, at most an hour. Answers itself if the attempt does not count.
+/// Counts wrong attempts for everyone together: 1, 2, 4 … minutes, at most an hour. Forgets them a day after the last one.
+/// Only an attempt with `clears` starts from zero again. Otherwise a guest could sign in after every four guesses at the PIN of the client.
 function attempt(array &$state, string $area, callable $check) {
-    $own = $state['attempts'][$area] ?? ['failures' => 0, 'until' => 0];
+    $own = $state['attempts'][$area] ?? [];
+    if (($own['last'] ?? 0) < time() - 86400) $own = ['failures' => 0, 'until' => 0];
     if ($own['until'] > time()) return ['wait' => $own['until'] - time()];
     $result = $check();
-    if ($result) { unset($state['attempts'][$area]); return $result; }
+    if ($result) { if ($result['clears']) unset($state['attempts'][$area]); return $result; }
     $own['failures']++;
+    $own['last'] = time();
     if ($own['failures'] >= ALLOWED_FAILURES) $own['until'] = time() + (int) min(60 * 2 ** min($own['failures'] - ALLOWED_FAILURES, 10), 3600);
     $state['attempts'][$area] = $own;
     return ['wait' => max($own['until'] - time(), 0)];
@@ -330,27 +356,29 @@ if ($page === 'login') {
         $result = attempt($state, 'login', function () use ($pin, $gallery, $settings) {
             // Always compares both, so the time does not tell which one was close.
             $isClient = password_verify($pin, $gallery['pin']); $isGuest = isset($settings['guestPIN']) && password_verify($pin, $settings['guestPIN']);
-            return $isClient ? ['role' => 'client'] : ($isGuest ? ['role' => 'guest'] : null);
+            return $isClient ? ['role' => 'client', 'clears' => true] : ($isGuest ? ['role' => 'guest', 'clears' => false] : null);
         });
         if (!isset($result['role'])) return $result;
         $state['sessions'] = array_filter($state['sessions'] ?? [], function ($one) { return $one['expires'] > time(); });
-        $state['sessions'][hash('sha256', $new)] = ['role' => $result['role'], 'mayDownload' => false, 'expires' => time() + SESSION];
+        $state['sessions'][hash('sha256', $new)] = ['role' => $result['role'], 'pin' => $result['role'] === 'client' ? $gallery['pin'] : $settings['guestPIN'], 'expires' => time() + SESSION];
         $state['visits'] = ($state['visits'] ?? 0) + 1;
         $state['lastVisit'] = time();
         return $result;
     });
     if (!isset($result['role'])) refuse($result);
-    setcookie($cookie, $new, ['expires' => time() + SESSION, 'path' => $_SERVER['SCRIPT_NAME'] ?? '/', 'secure' => !$isLocal, 'httponly' => true, 'samesite' => 'Strict']);
+    // The path as the browser knows it. The name of the script differs if the server rewrites addresses.
+    $path = explode('?', $_SERVER['REQUEST_URI'] ?? '/', 2)[0];
+    setcookie($cookie, $new, ['expires' => time() + SESSION, 'path' => preg_match('#^/[^,;\s\x00-\x1f]*$#', $path) ? $path : '/', 'secure' => !$isLocal, 'httponly' => true, 'samesite' => 'Strict']);
     finish(204);
 }
 
-$state = read_json("$folder/state.php") ?? [];
+$state = read_state("$folder/state.php");
 $visitor = $session === '' ? null : ($state['sessions'][$session] ?? null);
-// Guests may have been excluded after they signed in.
-if ($visitor === null || $visitor['expires'] <= time() || ($visitor['role'] === 'guest' && !isset($settings['guestPIN']))) finish(401);
+// A new PIN, or none at all for guests any more, ends what was started with the old one.
+if ($visitor === null || $visitor['expires'] <= time() || $visitor['pin'] !== ($visitor['role'] === 'client' ? $gallery['pin'] : ($settings['guestPIN'] ?? null))) finish(401);
 $isClient = $visitor['role'] === 'client';
 $mayDownload = ($settings['download'] ?? 'off') !== 'off' && ($isClient || !empty($settings['guestsMayDownload']));
-$needsPIN = isset($settings['downloadPIN']) && !$visitor['mayDownload'];
+$needsPIN = isset($settings['downloadPIN']) && ($visitor['downloadPIN'] ?? null) !== $settings['downloadPIN'];
 
 if ($page === 'photos') {
     $picks = $state['picks'] ?? [];
@@ -387,8 +415,8 @@ if ($page === 'unlock') {
     $input = visitor_input();
     $pin = preg_replace('/\s/', '', is_string($input['pin'] ?? null) ? $input['pin'] : '');
     $result = change($folder, 'state', function (array &$state) use ($pin, $settings, $session) {
-        $result = attempt($state, 'download', function () use ($pin, $settings) { return password_verify($pin, $settings['downloadPIN']) ? ['isRight' => true] : null; });
-        if (isset($result['isRight'], $state['sessions'][$session])) $state['sessions'][$session]['mayDownload'] = true;
+        $result = attempt($state, 'download', function () use ($pin, $settings) { return password_verify($pin, $settings['downloadPIN']) ? ['isRight' => true, 'clears' => true] : null; });
+        if (isset($result['isRight'], $state['sessions'][$session])) $state['sessions'][$session]['downloadPIN'] = $settings['downloadPIN'];
         return $result;
     });
     if (!isset($result['isRight'])) refuse($result);

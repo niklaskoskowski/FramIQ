@@ -3,7 +3,7 @@ import Foundation
 import FramIQCore
 
 public enum SiteError: LocalizedError, Equatable {
-    case unreachable, missing, notRunning, oldPHP(String), noSodium, foreignKey, notWritable, isOpen, isFull, refused(Int), damaged, noPhotos
+    case unreachable, missing, notRunning, oldPHP(String), lacks(String), foreignKey, notWritable, isOpen, isFull, refused(Int), damaged, noPhotos, noOriginals(Int)
 
     public var errorDescription: String? {
         switch self {
@@ -11,13 +11,14 @@ public enum SiteError: LocalizedError, Equatable {
         case .missing: "Unter dieser Adresse liegt keine \(SiteFile.name). Prüfe die Adresse und den Ordner auf dem Server."
         case .notRunning: "Der Webserver führt \(SiteFile.name) nicht aus. Schalte bei deinem Anbieter PHP 8.1 oder neuer ein."
         case .oldPHP(let version): "Auf dem Webserver läuft PHP \(version). Nötig ist PHP 8.1 oder neuer."
-        case .noSodium: "Auf dem Webserver fehlt die PHP-Erweiterung „sodium“. Schalte sie bei deinem Anbieter ein."
+        case .lacks(let name): name.hasPrefix("sodium") ? "Auf dem Webserver fehlt die PHP-Erweiterung „sodium“. Schalte sie bei deinem Anbieter ein." : "Der Webserver erlaubt die PHP-Funktion „\(name)“ nicht. Frage deinen Anbieter danach."
         case .foreignKey: "Der Webserver nimmt keine Befehle von diesem Mac an. Lege die \(SiteFile.name) von diesem Mac noch einmal auf den Server."
         case .notWritable: "Der Webserver darf in dem Ordner nichts speichern. Erlaube PHP, neben \(SiteFile.name) zu schreiben."
         case .isOpen: "Der Webserver sperrt den Ordner mit den Fotos nicht. Dort veröffentlicht \(AppInfo.name) keine Galerien."
         case .isFull: "Der Webserver konnte die Datei nicht speichern. Vielleicht ist der Speicherplatz voll."
         case .refused(let status): "Der Webserver hat die Anfrage abgelehnt (Fehler \(status))."
         case .noPhotos: "Keines der Fotos ist gerade erreichbar. Schließe die Festplatte mit den Originalen an."
+        case .noOriginals(let count): "\(count == 1 ? "Ein Original ist" : "\(count) Originale sind") gerade nicht erreichbar, deshalb können Kunden \(count == 1 ? "das Foto" : "die Fotos") nicht herunterladen. Schließe die Festplatte an und versuche es noch einmal. Auf dem Webserver bleibt bis dahin die bisherige Galerie."
         case .damaged: "Ein Foto kam beschädigt auf dem Webserver an. Versuche es noch einmal."
         }
     }
@@ -45,7 +46,7 @@ public actor SiteClient {
 
     // MARK: Checking
 
-    struct Hello: Decodable { var framiq: Int; var time: TimeInterval; var php: String; var isSupported: Bool; var hasSodium: Bool }
+    struct Hello: Decodable { var framiq: Int; var time: TimeInterval; var php: String; var isSupported: Bool; var missing: [String] }
 
     /// Anyone may ask this. Finds out whether the file is there and runs.
     @discardableResult func hello() async throws -> Hello {
@@ -55,7 +56,7 @@ public actor SiteClient {
             throw status == 200 || status == 404 ? SiteError.missing : SiteError.refused(status)
         }
         guard hello.isSupported else { throw SiteError.oldPHP(hello.php) }
-        guard hello.hasSodium else { throw SiteError.noSodium }
+        if let missing = hello.missing.first { throw SiteError.lacks(missing) }
         offset = hello.time - Date.now.timeIntervalSince1970
         return hello
     }

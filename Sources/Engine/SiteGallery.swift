@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 extension ProjectEngine {
     /// Brings a gallery onto a web server. Photos that are already there in the same version are not sent again, so this also continues after an interruption.
@@ -9,6 +10,8 @@ extension ProjectEngine {
         let known = try await client.files(token: share.token), settings = share.settings
         let sizes: [SiteClient.Size] = [.small, .large] + (settings.download == .off ? [] : [.download])
 
+        /// Photos of the gallery that visitors see now but could not download.
+        let incomplete = Mutex(0)
         @Sendable func send(_ id: String) async throws -> GalleryPage.Item? {
             guard let photo = photos[id] else { return nil }
             let item = GalleryPage.Item(id: id, width: photo.width, height: photo.height)
@@ -23,7 +26,11 @@ extension ProjectEngine {
                     }
                 } catch is CancellationError { throw CancellationError() } catch { data = nil }
                 // Without its original a photo stays as it is on the server.
-                guard let data else { if known[name] == nil { return nil } else { continue } }
+                guard let data else {
+                    if known[name] != nil { continue }
+                    if size == .download, known[SiteClient.fileName(id, .small)] != nil { incomplete.withLock { $0 += 1 } }
+                    return nil
+                }
                 if known[name] != SiteClient.checksum(data) { try await client.upload(data, name: name, token: share.token) }
             }
             return item
@@ -44,6 +51,9 @@ extension ProjectEngine {
             }
         }
         guard !items.isEmpty else { throw SiteError.noPhotos }
+        // Publishing now would remove photos that clients can already see.
+        let count = incomplete.withLock { $0 }
+        guard count == 0 else { throw SiteError.noOriginals(count) }
         try await client.publish(share, photos: share.photoIDs.compactMap { items[$0] })
         var share = share
         share.publishedAt = .now

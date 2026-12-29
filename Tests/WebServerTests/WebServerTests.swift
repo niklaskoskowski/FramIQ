@@ -217,6 +217,15 @@ struct WebServerTests {
         #expect(await !access.isSignedIn(session, area: "a", now: now.addingTimeInterval(13 * 3600)))
     }
 
+    @Test func aGuestCannotGuessThePINOfTheClient() async {
+        let access = AccessControl(), now = Date.now
+        for _ in 0..<4 { _ = await access.signIn(area: "a", given: "x", expected: "client", guest: "guest", now: now) }
+        guard case .granted = await access.signIn(area: "a", given: "guest", expected: "client", guest: "guest", now: now) else { Issue.record("guest refused"); return }
+        guard case .locked = await access.signIn(area: "a", given: "x", expected: "client", guest: "guest", now: now) else { Issue.record("not locked"); return }
+        // Forgotten a day later.
+        guard case .wrong = await access.signIn(area: "a", given: "x", expected: "client", guest: "guest", now: now.addingTimeInterval(90000)) else { Issue.record("still locked"); return }
+    }
+
     @Test func foreignOriginsAreRefused() async throws {
         backend.shares = [share]
         let token = share.token

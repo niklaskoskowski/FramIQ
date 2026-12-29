@@ -187,7 +187,7 @@ private struct GalleryRow: View {
                 }
                 Button("Ändern …") { isEditing = true }.disabled(share.siteID != nil && model.isBlocked)
             }
-            Button("Galerie löschen …", systemImage: "trash") { model.removeGallery(share) }.labelStyle(.iconOnly).help("Galerie löschen")
+            Button("Galerie löschen …", systemImage: "trash") { model.removeGallery(share) }.labelStyle(.iconOnly).help("Galerie löschen").disabled(share.siteID != nil && model.isBlocked)
         } label: {
             Text(share.title)
             VStack(alignment: .leading, spacing: 2) {
