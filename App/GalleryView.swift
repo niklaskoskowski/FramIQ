@@ -42,6 +42,19 @@ struct GalleryView: View {
                 Slider(value: $size, in: 110...420) { Text("Größe der Vorschau") } minimumValueLabel: { Image(systemName: "square.grid.3x3") } maximumValueLabel: { Image(systemName: "square.grid.2x2") }
                     .labelsHidden().frame(width: 150).help("Größe der Vorschau")
             }
+            ToolbarItem {
+                Picker("Klick-Aktion", selection: $model.clickAction) {
+                    Text(AppModel.ClickAction.open.title).tag(AppModel.ClickAction.open)
+                    Divider()
+                    ForEach([AppModel.ClickAction.verdict(.keep), .verdict(.reject)], id: \.self) { Text($0.title).tag($0) }
+                    Divider()
+                    ForEach(1...5, id: \.self) { Text(AppModel.ClickAction.stars($0).title).tag(AppModel.ClickAction.stars($0)) }
+                    Divider()
+                    ForEach(ColorLabel.allCases) { Text("Farbmarke \($0.title)").tag(AppModel.ClickAction.color($0)) }
+                }
+                .pickerStyle(.menu)
+                .help("Was ein Klick auf ein Foto macht")
+            }
             ToolbarItemGroup {
                 Toggle("Fotos auswählen", systemImage: "checkmark.circle", isOn: Binding { model.selection != nil } set: { model.selection = $0 ? [] : nil })
                     .help("Mehrere Fotos auswählen (⌘-Klick)")
@@ -68,6 +81,7 @@ struct GalleryView: View {
                 .opacity(decision.verdict == .reject ? 0.4 : 1)
                 .overlay(alignment: .bottom) {
                     HStack {
+                        if let color = decision.color { ColorDot(label: color) }
                         if decision.stars > 0 { Label("\(decision.stars)", systemImage: "star.fill").foregroundStyle(.white).shadow(radius: 2) }
                         Spacer()
                         if let warning = model.warnings[id], decision.verdict != .reject {
@@ -93,6 +107,11 @@ struct GalleryView: View {
             Button("Ablehnen") { model.decide(.reject, for: targets) }
             Button("Auswahl zurücknehmen") { model.decide(.undecided, for: targets) }
             Menu("Sterne") { ForEach(0...5, id: \.self) { stars in Button(stars == 0 ? "Keine" : "\(stars)") { model.rate(stars, for: targets) } } }
+            Menu("Farbmarke") {
+                ForEach(ColorLabel.allCases) { color in Button(color.title) { model.mark(color, for: targets) } }
+                Divider()
+                Button("Keine") { model.mark(nil, for: targets) }
+            }
         }
     }
 
@@ -104,7 +123,7 @@ struct GalleryView: View {
             model.selection = (model.selection ?? []).symmetricDifference([id])
             anchor = id
         } else {
-            model.showInCull(id)
+            model.click(id)
         }
     }
 

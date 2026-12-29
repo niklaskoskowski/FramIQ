@@ -202,6 +202,10 @@ public final class ProjectStore: Sendable {
         }
         // Panoramas are new. Groups hold nothing the user entered and are built again when the project is processed.
         migrator.registerMigration("4") { db in try db.execute(sql: "DELETE FROM groups") }
+        migrator.registerMigration("5") { db in
+            try db.alter(table: "decisions") { t in t.add(column: "color", .text) }
+            try db.alter(table: "people") { t in t.add(column: "minimumKept", .integer) }
+        }
         return migrator
     }
 

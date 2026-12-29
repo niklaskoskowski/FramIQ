@@ -12,11 +12,11 @@
 - **Import:** Ordner hinzufügen oder von der Karte kopieren, auf Wunsch mit Sicherungskopie. Jede Kopie wird per Prüfsumme bestätigt. RAW und JPEG zählen als ein Foto.
 - **Gruppen:** Serien, ähnliche Bilder, Duplikate, Szenen, Belichtungsreihen, Panoramen und Momente wie „Zeremonie“, „Feier“ oder „Rennen“.
 - **Bewertung:** Schärfe, Belichtung, Ästhetik, Gesichter und offene Augen. Jeder Vorschlag hat eine Begründung.
-- **Auto-Auswahl:** die besten jeder Serie oder eine feste Anzahl, verteilt über alle Szenen. Erst Vorschau, dann anwenden. Eigene Entscheidungen bleiben, Belichtungsreihen und Panoramen werden nie abgelehnt.
+- **Auto-Auswahl:** die besten jeder Serie oder eine feste Anzahl, verteilt über alle Szenen und auf Wunsch mit einer Mindestzahl pro Person. Zehn Shooting-Arten, geschlossene Augen, Unschärfe und Duplikate einzeln abschaltbar. Erst Vorschau, dann anwenden. Eigene Entscheidungen bleiben, Belichtungsreihen und Panoramen werden nie abgelehnt.
 - **Highlights und Warnungen:** zeigt die stärksten Fotos ohne Wiederholungen und markiert Fotos mit geschlossenen Augen, Unschärfe oder schlechter Belichtung, wenn es kein besseres gibt.
 - **Nahansicht:** springt auf das wichtigste Gesicht oder, wenn keines da ist, auf das Motiv.
-- **Galerie:** alle Fotos im Raster, nach Tag oder die besten zuerst, mit Mehrfachauswahl.
-- **Personen:** gruppiert Gesichter, du vergibst die Namen. Zeigt, von wem noch kein Foto behalten wurde. Pro Projekt einschaltbar und komplett löschbar.
+- **Galerie:** alle Fotos im Raster, nach Tag oder die besten zuerst, mit Mehrfachauswahl und Farbmarken. Ein Klick kann öffnen, behalten, ablehnen, Sterne oder eine Farbmarke setzen.
+- **Personen:** gruppiert Gesichter, du vergibst die Namen. Zeigt, von wem noch kein Foto behalten wurde, und filtert nach mehreren Personen: alle zusammen oder mindestens eine. Pro Projekt einschaltbar und komplett löschbar.
 - **Suche:** nach Bildinhalt („Zelt“, „Rennwagen“), Bildtext, Text im Bild, Dateiname oder Person.
 - **Bildtexte:** Vorschläge aus erkannten Inhalten, Namen und Ort. Du kannst sie ändern und mit den Fotos exportieren.
 - **Automatisch korrigieren:** Belichtung und Weißabgleich, einzeln oder für alle behaltenen Fotos.
@@ -87,8 +87,9 @@ Dann `FramIQ.xcodeproj` in Xcode öffnen und starten.
 | ← → | voriges oder nächstes Foto |
 | ↑ ↓ | behalten oder ablehnen |
 | 1–5 | Sterne |
+| 6–9 | Farbmarke Rot, Gelb, Grün oder Blau |
 | Z | Lupe auf das wichtigste Gesicht oder Motiv |
-| C | 1, 2 oder 4 Fotos vergleichen |
+| C | 1, 2, 4, 9 oder 16 Fotos vergleichen |
 | Enter | Vorschläge der Serie bestätigen, weiter |
 | ⌘Z | widerrufen |
 
@@ -100,7 +101,7 @@ FramIQ is a native Mac app for culling, grading and exporting photos. Everything
 subscription. The app only goes online to check GitHub for updates (can be turned off) and to download the face model once,
 if you turn on people. The built-in web server is off until you turn it on. Originals are never changed. The interface is in German.
 
-**Status: early (0.1).** Culling (series, brackets, panoramas, moments, sharpness, faces, auto-cull with preview or to a fixed number, highlights, warnings), color grading with `.cube`
+**Status: early (0.1).** Culling (series, brackets, panoramas, moments, sharpness, faces, auto-cull with preview or to a fixed number, a minimum per person, color labels, highlights, warnings), color grading with `.cube`
 LUTs, lens correction, automatic exposure and white balance, scene matching, subject masks, face retouching, people, captions, search by
 content, a web view for culling on a phone, client galleries (link with PIN or offline folder), learning your own taste and
 style, portable project files (`.iq`) and export work. Auto-cull does not yet reliably pick your own favorite. RAW files

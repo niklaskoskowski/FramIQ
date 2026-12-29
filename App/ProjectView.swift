@@ -13,6 +13,7 @@ struct ProjectView: View {
                 if model.mode == .people { PeopleSidebar() } else {
                     GroupSidebar()
                         .searchable(text: $model.search, tokens: $model.searchTokens, placement: .sidebar, prompt: "Auto, Bühne, Text im Bild") { Text($0.name) }
+                        .searchSuggestions { ForEach(model.personSuggestions) { Text($0.name).searchCompletion($0) } }
                         .searchFocused($isSearching)
                 }
             }
@@ -69,18 +70,27 @@ struct GroupSidebar: View {
         .scrollEdgeEffectStyle(.hard, for: .top)
         // Not a section header: a list merges the controls there into one text for VoiceOver.
         .safeAreaBar(edge: .top, spacing: 0) {
-            HStack {
-                Picker("Gruppieren", selection: $model.grouping) {
-                    ForEach(model.groupings, id: \.self) { Text($0.rawValue).tag($0) }
+            VStack(spacing: 6) {
+                if model.searchTokens.count > 1 {
+                    Picker("Personen", selection: $model.matchesAnyPerson) {
+                        Text("Alle zusammen").tag(false)
+                        Text("Mindestens eine").tag(true)
+                    }
+                    .pickerStyle(.segmented)
                 }
-                Spacer()
-                Picker("Filter", selection: $model.filter) {
-                    ForEach(model.filters, id: \.self) { Text($0.rawValue).tag($0) }
+                HStack {
+                    Picker("Gruppieren", selection: $model.grouping) {
+                        ForEach(model.groupings, id: \.self) { Text($0.rawValue).tag($0) }
+                    }
+                    Spacer()
+                    Picker("Filter", selection: $model.filter) {
+                        ForEach(model.filters, id: \.self) { Text($0.rawValue).tag($0) }
+                    }
                 }
+                .pickerStyle(.menu)
+                .buttonStyle(.borderless)
             }
             .labelsHidden()
-            .pickerStyle(.menu)
-            .buttonStyle(.borderless)
             .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 12)
             .padding(.vertical, 4)
@@ -202,6 +212,7 @@ struct Filmstrip: View {
                     Image(systemName: symbol).symbolRenderingMode(.palette).foregroundStyle(.white, decision.verdict.color).padding(4)
                 }
             }
+            .overlay(alignment: .bottomLeading) { if let color = decision.color { ColorDot(label: color).padding(4) } }
             .overlay {
                 RoundedRectangle(cornerRadius: 6).strokeBorder(.tint, lineWidth: 3).opacity(model.photoID == id ? 1 : 0)
             }

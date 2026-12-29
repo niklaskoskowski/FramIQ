@@ -124,6 +124,9 @@ private struct PersonActions: View {
             ForEach(others) { other in Button(other.person.name ?? "") { model.merge(summary.id, into: other.id) } }
         }
         .disabled(others.isEmpty)
+        if !model.searchTokens.isEmpty, !model.searchTokens.contains(where: { $0.id == summary.id }) {
+            Button("Zum Personenfilter hinzufügen") { model.addToFilter(summary.person) }
+        }
         Button(summary.person.isHidden ? "Einblenden" : "Ausblenden") { model.setHidden(!summary.person.isHidden, summary.person) }
     }
 }
@@ -147,15 +150,21 @@ private struct PersonDetail: View {
                         .focused($isNaming)
                         .onSubmit { model.rename(summary.person, to: name) }
                     Spacer()
+                    Button("In der Auswahl zeigen") { model.filterCull(by: summary.person) }
+                    Menu("Weitere Aktionen", systemImage: "ellipsis") { PersonActions(summary: summary) }
+                        .labelStyle(.iconOnly).menuIndicator(.hidden).fixedSize()
+                }
+                HStack(spacing: 32) {
                     LabeledContent("Retusche") {
                         Slider(value: $retouch, in: 0...100) { if !$0 { model.setRetouch(retouch, summary.person) } }.labelsHidden()
                         Text((retouch / 100).formatted(.percent.precision(.fractionLength(0)))).monospacedDigit().frame(width: 44, alignment: .trailing)
                     }
-                        .frame(width: 240)
-                        .help("Wie stark die Gesichtsretusche bei dieser Person wirkt")
-                    Button("In der Auswahl zeigen") { model.filterCull(by: summary.person) }
-                    Menu("Weitere Aktionen", systemImage: "ellipsis") { PersonActions(summary: summary) }
-                        .labelStyle(.iconOnly).menuIndicator(.hidden).fixedSize()
+                    .frame(width: 240)
+                    .help("Wie stark die Gesichtsretusche bei dieser Person wirkt")
+                    let minimum = summary.person.minimumKept
+                    Stepper(minimum.map { "Mindestens \($0) behalten" } ?? "Keine eigene Mindestzahl", value: Binding { minimum ?? 0 } set: { model.setMinimum($0 > 0 ? $0 : nil, summary.person) }, in: 0...summary.photoIDs.count)
+                        .monospacedDigit()
+                        .help("So viele Fotos dieser Person behält die Auto-Auswahl")
                 }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: 10)], spacing: 10) {
                     ForEach(summary.photoIDs, id: \.self) { id in

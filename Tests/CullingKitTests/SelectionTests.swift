@@ -121,6 +121,64 @@ struct TargetTests {
     }
 }
 
+struct CullSettingsTests {
+    private func scores(_ values: [String: Double], eyes: [String: Double] = [:]) -> [String: Scores] {
+        Dictionary(uniqueKeysWithValues: values.map { id, value in
+            (id, Scores(photoID: id, aesthetics: value, sharpness: value, exposure: value, faceQuality: value, eyesOpen: eyes[id] ?? 0.9, mainFaceCount: 1))
+        })
+    }
+    private func kept(_ plan: [Proposal]) -> Set<String> { Set(plan.filter { $0.verdict == .keep }.map(\.photoID)) }
+
+    @Test func everyoneGetsTheirPhotos() {
+        let groups = [PhotoGroup(kind: .burst, photoIDs: ["a1", "a2", "a3"]), PhotoGroup(kind: .burst, photoIDs: ["b1", "b2"])]
+        let values = scores(["a1": 0.9, "a2": 0.4, "a3": 0.5, "b1": 0.9, "b2": 0.3]), settings = CullSettings(strictness: 100, minimumKept: 1)
+        #expect(kept(AutoCull.plan(groups: groups, scores: values, decisions: [:], settings: settings)) == ["a1", "b1"])
+        let goal = PersonGoal(photoIDs: ["a1", "a2", "a3"], minimum: 2)
+        let plan = AutoCull.plan(groups: groups, scores: values, decisions: [:], settings: settings, people: [goal])
+        #expect(kept(plan) == ["a1", "a3", "b1"])
+        #expect(plan.first { $0.photoID == "a3" }?.reason == .person)
+        // The user's own no stays a no, even if the number is not reached.
+        let own = ["a3": Decision(photoID: "a3", verdict: .reject, byUser: true), "a2": Decision(photoID: "a2", verdict: .reject, byUser: true)]
+        #expect(kept(AutoCull.plan(groups: groups, scores: values, decisions: own, settings: settings, people: [goal])) == ["a1", "b1"])
+    }
+
+    @Test func peopleComeFirstWithinTheTarget() {
+        let groups = (0..<10).map { PhotoGroup(kind: .burst, photoIDs: ["\($0)"]) }
+        let values = scores(Dictionary(uniqueKeysWithValues: (0..<10).map { ("\($0)", 0.9 - Double($0) * 0.05) }))
+        // Photo 9 shows both, so one photo is enough for them.
+        let people = [PersonGoal(photoIDs: ["8", "9"], minimum: 1), PersonGoal(photoIDs: ["7", "9"], minimum: 1)]
+        #expect(kept(AutoCull.plan(target: 3, groups: groups, scores: values, decisions: [:], people: people)) == ["0", "1", "9"])
+        #expect(kept(AutoCull.plan(target: 1, groups: groups, scores: values, decisions: [:], people: people)) == ["9"])
+        #expect(kept(AutoCull.plan(target: 0, groups: groups, scores: values, decisions: [:], people: people)).isEmpty)
+    }
+
+    @Test func closedEyesCanBeWanted() {
+        let groups = [PhotoGroup(kind: .burst, photoIDs: ["asleep", "awake"])]
+        let values = scores(["asleep": 0.7, "awake": 0.65], eyes: ["asleep": 0.05])
+        var settings = CullSettings(strictness: 100, minimumKept: 1)
+        #expect(kept(AutoCull.plan(groups: groups, scores: values, decisions: [:], settings: settings)) == ["awake"])
+        settings.checksEyes = false
+        #expect(kept(AutoCull.plan(groups: groups, scores: values, decisions: [:], settings: settings)) == ["asleep"])
+        let single = [PhotoGroup(kind: .burst, photoIDs: ["asleep"])]
+        #expect(AutoCull.warnings(groups: single, scores: values, settings: settings).isEmpty)
+        #expect(AutoCull.warnings(groups: single, scores: values).count == 1)
+        #expect(!CullSettings(profile: .newborn).checksEyes)
+    }
+
+    @Test func duplicatesAreKeptOnce() {
+        let groups = ["x", "y", "z"].map { PhotoGroup(kind: .burst, photoIDs: [$0]) } + [PhotoGroup(kind: .duplicate, photoIDs: ["x", "y"])]
+        let values = scores(["x": 0.5, "y": 0.8, "z": 0.3])
+        var settings = CullSettings(profile: .balanced)
+        let plan = AutoCull.plan(groups: groups, scores: values, decisions: [:], settings: settings)
+        #expect(kept(plan) == ["y", "z"])
+        #expect(plan.first { $0.photoID == "x" }?.reason == .duplicate)
+        // The one the user chose wins over the better one.
+        #expect(kept(AutoCull.plan(groups: groups, scores: values, decisions: ["x": Decision(photoID: "x", verdict: .keep, byUser: true)], settings: settings)) == ["z"])
+        settings.rejectsDuplicates = false
+        #expect(kept(AutoCull.plan(groups: groups, scores: values, decisions: [:], settings: settings)) == ["x", "y", "z"])
+    }
+}
+
 struct MomentTests {
     private func sections(_ labels: [[String]], minutes: Double = 1, start: Double = 0) -> [MomentSection] {
         let photos = labels.indices.map { Photo(id: "\($0)", sourceID: "", capturedAt: Date(timeIntervalSinceReferenceDate: start + Double($0) * minutes * 60)) }

@@ -10,7 +10,7 @@ struct CullView: View {
         @Bindable var model = model
         VStack(spacing: 0) {
             let shown = model.compared
-            let columns = shown.count > 2 ? 2 : max(shown.count, 1)
+            let columns = max(Int(Double(shown.count).squareRoot().rounded(.up)), 1)
             Grid(horizontalSpacing: 2, verticalSpacing: 2) {
                 ForEach(Array(stride(from: 0, to: shown.count, by: columns)), id: \.self) { start in
                     GridRow {
@@ -32,9 +32,7 @@ struct CullView: View {
                 Toggle("Lupe", systemImage: "plus.magnifyingglass", isOn: Binding { model.viewport.isZoomed } set: { _ in model.toggleLoupe() })
                     .help("Lupe (Z)")
                 Picker("Vergleichen", systemImage: "rectangle.split.2x1", selection: $model.compareCount) {
-                    Text("1 Foto").tag(1)
-                    Text("2 Fotos").tag(2)
-                    Text("4 Fotos").tag(4)
+                    ForEach(AppModel.comparisons, id: \.self) { Text($0 == 1 ? "1 Foto" : "\($0) Fotos").tag($0) }
                 }
                 .pickerStyle(.menu)
                 .help("Vergleichen (C)")
@@ -143,6 +141,7 @@ private struct CullInspector: View {
                         Label(warning.text, systemImage: "exclamationmark.triangle").help("Es gibt kein besseres Foto davon.")
                     }
                     LabeledContent("Sterne") { StarRating(stars: decision.stars) { model.rate($0) } }
+                    LabeledContent("Farbmarke") { ColorPicker(selected: decision.color) { model.mark($0, for: [photo.id]) } }
                 }
                 let answers = model.data.picks.filter { $0.photoID == photo.id && ($0.isLiked || !$0.comment.isEmpty) }
                 if !answers.isEmpty {
@@ -261,6 +260,26 @@ private struct StarRating: View {
                     .buttonStyle(.plain)
                     .foregroundStyle(star <= stars ? .primary : .tertiary)
                     .accessibilityLabel("\(star) Sterne")
+            }
+        }
+    }
+}
+
+private struct ColorPicker: View {
+    let selected: ColorLabel?
+    let mark: (ColorLabel) -> Void
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ForEach(ColorLabel.allCases) { label in
+                Button { mark(label) } label: {
+                    Circle().fill(label.color).opacity(selected == nil || selected == label ? 1 : 0.35).frame(width: 14, height: 14)
+                        .padding(3).overlay { Circle().strokeBorder(.primary, lineWidth: 1.5).opacity(selected == label ? 1 : 0) }
+                }
+                .buttonStyle(.plain)
+                .help(label.title)
+                .accessibilityLabel(label.title)
+                .accessibilityAddTraits(selected == label ? .isSelected : [])
             }
         }
     }

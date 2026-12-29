@@ -16,7 +16,14 @@ struct PersonSummary: Identifiable, Hashable {
 final class AppModel {
     enum Mode: String, CaseIterable { case gallery = "Galerie", cull = "Auswahl", people = "Personen", edit = "Bearbeiten", export = "Export" }
     enum GroupingView: String, CaseIterable { case series = "Serien", similar = "Ähnliche", duplicates = "Duplikate", scenes = "Szenen", moments = "Momente" }
-    enum Filter: String, CaseIterable { case all = "Alle Fotos", undecided = "Offen", keep = "Behalten", reject = "Abgelehnt", starred = "Mit Sternen", highlights = "Highlights", warned = "Mit Warnung", picked = "Vom Kunden gewählt" }
+    enum Filter: String, CaseIterable { case all = "Alle Fotos", undecided = "Offen", keep = "Behalten", reject = "Abgelehnt", starred = "Mit Sternen", highlights = "Highlights", warned = "Mit Warnung", picked = "Vom Kunden gewählt"
+        case red = "Rot", yellow = "Gelb", green = "Grün", blue = "Blau", purple = "Violett"
+        var color: ColorLabel? {
+            switch self { case .red: .red; case .yellow: .yellow; case .green: .green; case .blue: .blue; case .purple: .purple; default: nil }
+        }
+    }
+    /// What a click in the gallery does.
+    enum ClickAction: Hashable { case open, verdict(Verdict), stars(Int), color(ColorLabel) }
     enum Order: String, CaseIterable { case date = "Nach Datum", score = "Beste zuerst" }
     enum Sheet: Identifiable { case autoCull, copyCard, details; var id: Self { self } }
     /// Limits the photos to one person, shown inside the search field.
@@ -51,6 +58,9 @@ final class AppModel {
     var filter = Filter.all { didSet { updateGroups() } }
     var search = "" { didSet { if search != oldValue { updateGroups() } } }
     var searchTokens: [PersonToken] = [] { didSet { if searchTokens != oldValue { updateGroups() } } }
+    /// With several people: photos with at least one of them instead of all together.
+    var matchesAnyPerson = false { didSet { updateGroups() } }
+    var clickAction = ClickAction.open
     /// While text is typed, single keys must not trigger commands.
     var isSearching = false
     /// Photos that match search and filter, for the gallery.
@@ -110,9 +120,9 @@ final class AppModel {
         data = .init(); photos = [:]; groups = []; summaries = []; visible = []
         moments = [:]; momentGroups = []; warnings = [:]; subjects = [:]
         groupID = nil; photoID = nil; personID = nil
-        search = ""; searchTokens = []
+        search = ""; searchTokens = []; matchesAnyPerson = false
         mode = .gallery
-        selection = nil
+        selection = nil; clickAction = .open
         thumbnails.clear()
     }
 
@@ -374,6 +384,12 @@ final class AppModel {
         if isHidden { personID = nil }
     }
 
+    func setMinimum(_ minimum: Int?, _ person: Person) {
+        var person = person
+        person.minimumKept = minimum
+        savePeople("Mindestzahl", people: [person])
+    }
+
     /// Takes one photo away from a person. The face becomes a new person of its own.
     func detach(_ photoID: String, from id: String) {
         let person = Person()
@@ -403,6 +419,11 @@ final class AppModel {
         mode = .cull
     }
 
+    func addToFilter(_ person: Person) {
+        searchTokens.append(PersonToken(id: person.id, name: person.name ?? "Ohne Namen"))
+        mode = .cull
+    }
+
     // MARK: Search
 
     /// Every word has to match: content, text in the picture, file name or person.
@@ -411,7 +432,7 @@ final class AppModel {
         guard !words.isEmpty || !searchTokens.isEmpty else { return nil }
         return Set(data.photos.lazy.map(\.id).filter { id in
             let people = Set((self.data.faces[id] ?? []).compactMap(\.personID))
-            guard self.searchTokens.allSatisfy({ people.contains($0.id) }) else { return false }
+            guard self.searchTokens.isEmpty || (self.matchesAnyPerson ? self.searchTokens.contains { people.contains($0.id) } : self.searchTokens.allSatisfy { people.contains($0.id) }) else { return false }
             guard !words.isEmpty else { return true }
             let content = self.data.contents[id], caption = self.data.captions[id]
             let text = Self.folded(([self.photos[id]?.baseName ?? "", content?.text ?? "", caption?.text ?? ""] + (caption?.keywords ?? []) + (content?.labels.map(LabelNames.words) ?? [])
@@ -419,6 +440,14 @@ final class AppModel {
             // Short words only at the beginning of a word, otherwise "Ei" would find almost everything.
             return words.allSatisfy { $0.count > 3 ? text.contains($0) : (" " + text).contains(" " + $0) }
         })
+    }
+
+    /// Named people that fit what is being typed.
+    var personSuggestions: [PersonToken] {
+        let text = Self.folded(search)
+        guard !text.isEmpty else { return [] }
+        return people.compactMap { summary in summary.person.name.map { PersonToken(id: summary.id, name: $0) } }
+            .filter { Self.folded($0.name).contains(text) && !searchTokens.contains($0) }.prefix(5).map(\.self)
     }
 
     private static func folded(_ text: String) -> String { text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .init(identifier: "de")) }
@@ -468,7 +497,7 @@ final class AppModel {
         let dates = data.photos.compactMap(\.capturedAt)
         spansSeveralDays = dates.first.flatMap { first in dates.last.map { !Calendar.current.isDate(first, inSameDayAs: $0) } } ?? false
         updatePeople()
-        warnings = AutoCull.warnings(groups: data.groups, scores: data.scores, weights: learned.weights)
+        warnings = AutoCull.warnings(groups: data.groups, scores: data.scores, settings: cullSettings, weights: learned.weights)
         updateMoments()
         updateGroups()
     }
@@ -491,6 +520,7 @@ final class AppModel {
             case .picked: !clientChoice.isEmpty
             case .warned: !warnings.isEmpty
             case .highlights: !data.scores.isEmpty
+            case _ where option.color != nil: data.decisions.values.contains { $0.color == option.color }
             default: true
             }
         }
@@ -505,8 +535,8 @@ final class AppModel {
         case .moments: []
         }
         let order = Dictionary(uniqueKeysWithValues: data.photos.enumerated().map { ($1.id, $0) })
-        let verdict: Verdict? = switch filter { case .all: nil; case .undecided: .undecided; case .keep: .keep; case .reject: .reject; case .starred, .highlights, .warned, .picked: nil }
-        let matches = matchesSearch(), needsStars = filter == .starred
+        let verdict: Verdict? = switch filter { case .all: nil; case .undecided: .undecided; case .keep: .keep; case .reject: .reject; default: nil }
+        let matches = matchesSearch(), needsStars = filter == .starred, color = filter.color
         let picks: Set<String>? = switch filter {
         case .picked: clientChoice
         case .warned: Set(warnings.keys)
@@ -514,7 +544,7 @@ final class AppModel {
         default: nil
         }
         func isVisible(_ id: String) -> Bool {
-            (matches?.contains(id) ?? true) && (verdict.map { decision(id).verdict == $0 } ?? true) && (!needsStars || decision(id).stars > 0)
+            (matches?.contains(id) ?? true) && (verdict.map { decision(id).verdict == $0 } ?? true) && (!needsStars || decision(id).stars > 0) && (color == nil || decision(id).color == color)
                 && (picks?.contains(id) ?? true)
         }
         visible = data.photos.map(\.id).filter(isVisible)
@@ -573,6 +603,23 @@ final class AppModel {
         updateGroups()
     }
 
+    /// The same mark again takes it away.
+    func mark(_ color: ColorLabel?, for ids: Set<String>) {
+        let new = ids.allSatisfy { decision($0).color == color } ? nil : color
+        save("Farbmarke", decisions: ids.map { var decision = decision($0); decision.color = new; return decision })
+        updateGroups()
+    }
+
+    func click(_ id: String) {
+        let decision = decision(id)
+        switch clickAction {
+        case .open: showInCull(id)
+        case .verdict(let verdict): decide(decision.verdict == verdict && decision.byUser ? .undecided : verdict, for: [id])
+        case .stars(let stars): rate(decision.stars == stars ? 0 : stars, for: [id])
+        case .color(let color): mark(color, for: [id])
+        }
+    }
+
     func rate(_ stars: Int) {
         guard let photoID else { return }
         var decision = decision(photoID)
@@ -580,16 +627,31 @@ final class AppModel {
         save("Sterne", decisions: [decision])
     }
 
-    var cullSettings: CullSettings {
-        CullSettings(profile: UserDefaults.standard.string(forKey: "genreProfile").flatMap(GenreProfile.init) ?? .balanced)
+    var cullProfile: GenreProfile { UserDefaults.standard.string(forKey: "genreProfile").flatMap(GenreProfile.init) ?? .balanced }
+    private(set) var cullSettings = UserDefaults.standard.data(forKey: "cullSettings").flatMap { try? JSONDecoder().decode(CullSettings.self, from: $0) }
+        ?? CullSettings(profile: UserDefaults.standard.string(forKey: "genreProfile").flatMap(GenreProfile.init) ?? .balanced)
+
+    func save(_ settings: CullSettings, profile: GenreProfile) {
+        cullSettings = settings
+        UserDefaults.standard.set(profile.rawValue, forKey: "genreProfile")
+        UserDefaults.standard.set(try? JSONEncoder().encode(settings), forKey: "cullSettings")
+        refresh()
+    }
+
+    /// People with a number of their own, and everyone else if the settings ask for it.
+    private func goals(_ settings: CullSettings) -> [PersonGoal] {
+        people.compactMap { summary in
+            let minimum = summary.person.minimumKept ?? settings.minimumPerPerson
+            return minimum > 0 ? PersonGoal(photoIDs: Set(summary.photoIDs), minimum: minimum) : nil
+        }
     }
 
     func proposals(settings: CullSettings) -> [Proposal] {
-        AutoCull.plan(groups: data.groups, scores: data.scores, decisions: data.decisions, settings: settings, weights: learned.weights)
+        AutoCull.plan(groups: data.groups, scores: data.scores, decisions: data.decisions, settings: settings, weights: learned.weights, people: goals(settings))
     }
 
-    func proposals(target: Int) -> [Proposal] {
-        AutoCull.plan(target: target, groups: data.groups, scores: data.scores, decisions: data.decisions, weights: learned.weights)
+    func proposals(target: Int, settings: CullSettings) -> [Proposal] {
+        AutoCull.plan(target: target, groups: data.groups, scores: data.scores, decisions: data.decisions, settings: settings, weights: learned.weights, people: goals(settings))
     }
 
     func proposal(for photoID: String) -> Proposal? {

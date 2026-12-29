@@ -6,7 +6,7 @@ struct AutoCullSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     private enum Amount: String { case series, target }
-    @AppStorage("genreProfile") private var profile = GenreProfile.balanced
+    @State private var profile = GenreProfile.balanced
     @AppStorage("cullAmount") private var amount = Amount.series
     @State private var target = 0
     @State private var settings = CullSettings(profile: .balanced)
@@ -33,11 +33,21 @@ struct AutoCullSheet: View {
                         }
                         .help("Verteilt die Fotos auf alle Szenen. Was du schon behalten hast, zählt mit. Belichtungsreihen und Panoramen bleiben vollständig.")
                         if kept > target { Label("\(kept) Fotos sind schon fest dabei", systemImage: "exclamationmark.triangle") }
-                    } else {
-                        Picker("Art des Shootings", selection: $profile) { ForEach(GenreProfile.allCases) { Text($0.title).tag($0) } }
+                    }
+                    Picker("Art des Shootings", selection: Binding { profile } set: { profile = $0; settings = settings.changed(to: $0) }) { ForEach(GenreProfile.allCases) { Text($0.title).tag($0) } }
+                    if amount == .series {
                         Slider(value: $settings.strictness, in: 0...100) { Text("Strenge") } minimumValueLabel: { Text("Mehr behalten") } maximumValueLabel: { Text("Nur die besten") }
                         Stepper("Mindestens \(settings.minimumKept) pro Serie", value: $settings.minimumKept, in: 1...10)
                     }
+                    if !model.people.isEmpty {
+                        Stepper(settings.minimumPerPerson == 0 ? "Keine Mindestzahl pro Person" : "Mindestens \(settings.minimumPerPerson) pro Person", value: $settings.minimumPerPerson, in: 0...50)
+                            .help("Für einzelne Personen lässt sich unter „Personen“ eine eigene Zahl festlegen.")
+                    }
+                }
+                Section {
+                    Toggle("Geschlossene Augen abwerten", isOn: $settings.checksEyes)
+                    Toggle("Unschärfe abwerten", isOn: $settings.checksSharpness)
+                    if amount == .series { Toggle("Doppelte Fotos ablehnen", isOn: $settings.rejectsDuplicates) }
                 }
                 Section("Wird abgelehnt") {
                     if rejected.isEmpty { Text("Kein Foto").foregroundStyle(.secondary) }
@@ -60,21 +70,20 @@ struct AutoCullSheet: View {
                     .help("Eigene Entscheidungen bleiben unverändert.")
                 Spacer()
                 Button("Abbrechen", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Vorschläge anwenden") { model.apply(proposals); dismiss() }
+                Button("Vorschläge anwenden") { model.save(settings, profile: profile); model.apply(proposals); dismiss() }
                     .keyboardShortcut(.defaultAction)
                     .disabled(proposals.isEmpty)
             }
             .padding(20)
         }
         .frame(width: 640)
-        .onAppear { settings = CullSettings(profile: profile); target = max(total * 3 / 10, 1); update() }
-        .onChange(of: profile) { settings = CullSettings(profile: profile) }
+        .onAppear { profile = model.cullProfile; settings = model.cullSettings; target = max(total * 3 / 10, 1); update() }
         .onChange(of: settings) { update() }
         .onChange(of: amount) { update() }
         .onChange(of: target) { update() }
     }
 
-    private func update() { proposals = amount == .target ? model.proposals(target: target) : model.proposals(settings: settings) }
+    private func update() { proposals = amount == .target ? model.proposals(target: target, settings: settings) : model.proposals(settings: settings) }
 }
 
 struct CopyCardSheet: View {

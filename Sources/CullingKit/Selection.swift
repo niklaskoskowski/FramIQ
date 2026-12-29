@@ -23,23 +23,28 @@ extension AutoCull {
     }
 
     /// Flaws of the best photo of each series. Nothing better exists there, so the user should look.
-    public static func warnings(groups: [PhotoGroup], scores: [String: Scores], weights: ScoreWeights? = nil) -> [String: PhotoWarning] {
-        Dictionary(groups.filter { $0.kind == .burst }.compactMap { group in
+    public static func warnings(groups: [PhotoGroup], scores: [String: Scores], settings: CullSettings = CullSettings(profile: .balanced), weights: ScoreWeights? = nil) -> [String: PhotoWarning] {
+        let scores = settings.judged(scores)
+        return Dictionary(groups.filter { $0.kind == .burst }.compactMap { group in
             guard let best = ranking(group.photoIDs, scores: scores, weights: weights).first, let flaw = scores[best].flatMap(flaw) else { return nil }
             return (best, flaw)
         }, uniquingKeysWith: { first, _ in first })
     }
 
     /// Dry run that ends with exactly `target` kept photos, if there are that many.
-    /// Own decisions, brackets and panoramas stay and count.
-    public static func plan(target: Int, groups: [PhotoGroup], scores: [String: Scores], decisions: [String: Decision], weights: ScoreWeights? = nil) -> [Proposal] {
+    /// Own decisions, brackets and panoramas stay and count. People get their photos first, as far as the target allows.
+    public static func plan(target: Int, groups: [PhotoGroup], scores: [String: Scores], decisions: [String: Decision],
+                            settings: CullSettings = CullSettings(profile: .balanced), weights: ScoreWeights? = nil, people: [PersonGoal] = []) -> [Proposal] {
+        let scores = settings.judged(scores)
         func isOpen(_ id: String) -> Bool { !(decisions[id]?.byUser ?? false) }
         let series = groups.filter { GroupKind.series.contains($0.kind) }
         let sets = Set(series.filter(\.kind.isSet).flatMap(\.photoIDs))
         let all = series.flatMap(\.photoIDs)
         let fixed = all.filter { isOpen($0) ? sets.contains($0) : decisions[$0]?.verdict == .keep }
         let open = all.filter { isOpen($0) && !sets.contains($0) }
-        let chosen = Set(Picker(groups: groups, scores: scores, weights: weights, taken: fixed, total: target).pick(target - fixed.count, from: open))
+        let forPeople = cover(people, limit: target - fixed.count, kept: Set(fixed), from: open, series: series, scores: scores, weights: weights)
+        let taken = fixed + forPeople, rest = open.filter { !forPeople.contains($0) }
+        let chosen = Set(forPeople + Picker(groups: groups, scores: scores, weights: weights, taken: taken, total: target).pick(target - taken.count, from: rest))
         let keptAnyway = Set(fixed)
 
         return series.flatMap { group -> [Proposal] in
@@ -48,10 +53,33 @@ extension AutoCull {
                 func proposal(_ verdict: Verdict, _ reason: CullReason) -> Proposal { Proposal(photoID: id, groupID: group.id, verdict: verdict, reason: reason) }
                 if group.kind.isSet { return proposal(.keep, group.kind == .bracket ? .bracket : .panorama) }
                 guard let own = scores[id] else { return proposal(.undecided, .notAnalyzed) }
+                if forPeople.contains(id), id != best { return proposal(.keep, .person) }
                 if chosen.contains(id) { return proposal(.keep, id == best && group.photoIDs.count > 1 ? .best : .target) }
                 return proposal(.reject, best.flatMap { scores[$0] }.map { weakness(of: own, comparedTo: $0) } ?? .overTarget)
             }
         }
+    }
+
+    /// As few photos as possible that give everyone their minimum. A photo with several people counts for all of them.
+    private static func cover(_ people: [PersonGoal], limit: Int, kept: Set<String>, from open: [String], series: [PhotoGroup],
+                              scores: [String: Scores], weights: ScoreWeights?) -> [String] {
+        var missing = people.map { $0.minimum - $0.photoIDs.intersection(kept).count }, chosen: [String] = []
+        let place = Dictionary(series.enumerated().flatMap { index, group in group.photoIDs.map { ($0, index) } }, uniquingKeysWith: { first, _ in first })
+        var used: [Int: Int] = [:], waiting = open.filter { id in scores[id] != nil && people.contains { $0.photoIDs.contains(id) } }
+        while chosen.count < limit, missing.contains(where: { $0 > 0 }) {
+            func value(_ id: String) -> Double {
+                let helps = people.indices.count { missing[$0] > 0 && people[$0].photoIDs.contains(id) }
+                guard helps > 0, let own = scores[id] else { return -.infinity }
+                return Double(helps) * 0.3 + Scoring.total(own, weights: weights) - (flaw(in: own) == nil ? 0 : 0.2) - 0.3 * Double(place[id].flatMap { used[$0] } ?? 0)
+            }
+            let values = waiting.map(value)
+            guard let index = values.indices.max(by: { values[$0] < values[$1] }), values[index] > -.infinity else { break }
+            let id = waiting.remove(at: index)
+            chosen.append(id)
+            if let place = place[id] { used[place, default: 0] += 1 }
+            for person in people.indices where people[person].photoIDs.contains(id) { missing[person] -= 1 }
+        }
+        return chosen
     }
 
     /// The best photos of the whole shoot for a first look: one per motif, spread over all scenes, without flaws.

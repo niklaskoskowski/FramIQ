@@ -53,6 +53,12 @@ struct AppCommands: Commands {
                         Button("\(stars)") { model.rate(stars) }.keyboardShortcut(KeyEquivalent(Character("\(stars)")), modifiers: [])
                     }
                 }
+                Menu("Farbmarke") {
+                    ForEach(Array(ColorLabel.allCases.enumerated()), id: \.element) { index, color in
+                        let button = Button(color.title) { if let id = model.photoID { model.mark(color, for: [id]) } }
+                        if index < 4 { button.keyboardShortcut(KeyEquivalent(Character("\(index + 6)")), modifiers: []) } else { button }
+                    }
+                }
                 Divider()
                 Button("Lupe") { model.toggleLoupe() }.keyboardShortcut("z", modifiers: [])
                 Button("Vergleichen") { model.cycleComparison() }.keyboardShortcut("c", modifiers: []).disabled(model.mode != .cull)
@@ -86,5 +92,6 @@ extension AppModel {
         else { viewport = Viewport(scale: .actualPixels, center: CGPoint(x: scores?.focusX ?? 0.5, y: scores?.focusY ?? 0.5)) }
     }
     func show(_ subject: UnitRect) { viewport = Viewport(scale: .actualPixels, center: CGPoint(x: subject.midX, y: subject.midY)) }
-    func cycleComparison() { compareCount = [1: 2, 2: 4][compareCount] ?? 1 }
+    static let comparisons = [1, 2, 4, 9, 16]
+    func cycleComparison() { compareCount = Self.comparisons.first { $0 > compareCount } ?? 1 }
 }

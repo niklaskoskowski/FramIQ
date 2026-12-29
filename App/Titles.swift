@@ -23,11 +23,58 @@ extension GenreProfile {
     var title: String {
         switch self {
         case .wedding: "Hochzeit"
+        case .portrait: "Porträt"
+        case .family: "Familie"
+        case .newborn: "Neugeborene"
+        case .boudoir: "Boudoir"
+        case .school: "Schule"
         case .balanced: "Ausgewogen"
         case .concert: "Konzert"
         case .animals: "Tiere"
         case .sports: "Sport"
         }
+    }
+}
+
+extension ColorLabel {
+    var title: String {
+        switch self {
+        case .red: "Rot"
+        case .yellow: "Gelb"
+        case .green: "Grün"
+        case .blue: "Blau"
+        case .purple: "Violett"
+        }
+    }
+    var color: Color {
+        switch self {
+        case .red: .red
+        case .yellow: .yellow
+        case .green: .green
+        case .blue: .blue
+        case .purple: .purple
+        }
+    }
+}
+
+extension AppModel.ClickAction {
+    var title: String {
+        switch self {
+        case .open: "Foto öffnen"
+        case .verdict(.keep): "Behalten"
+        case .verdict: "Ablehnen"
+        case .stars(let stars): stars == 1 ? "1 Stern" : "\(stars) Sterne"
+        case .color(let color): color.title
+        }
+    }
+}
+
+/// The color mark of a photo, wherever photos are shown small.
+struct ColorDot: View {
+    let label: ColorLabel
+    var body: some View {
+        Circle().fill(label.color).strokeBorder(.white, lineWidth: 1.5).frame(width: 14, height: 14)
+            .shadow(radius: 1).accessibilityLabel("Farbmarke \(label.title)")
     }
 }
 

@@ -137,6 +137,12 @@ public struct Embedding: Codable, Sendable, Hashable {
 
 public enum Verdict: String, Codable, Sendable, CaseIterable { case undecided, keep, reject }
 
+/// A mark without a fixed meaning. Kept apart from the verdict.
+public enum ColorLabel: String, Codable, Sendable, CaseIterable, Identifiable {
+    case red, yellow, green, blue, purple
+    public var id: String { rawValue }
+}
+
 public struct Decision: Codable, Sendable, Hashable {
     public var photoID: String
     public var verdict: Verdict
@@ -144,8 +150,9 @@ public struct Decision: Codable, Sendable, Hashable {
     /// `true` once a person decided. Auto-cull never overrides these.
     public var byUser: Bool
     public var reason: String?
-    public init(photoID: String, verdict: Verdict = .undecided, stars: Int = 0, byUser: Bool = false, reason: String? = nil) {
-        self.photoID = photoID; self.verdict = verdict; self.stars = stars; self.byUser = byUser; self.reason = reason
+    public var color: ColorLabel?
+    public init(photoID: String, verdict: Verdict = .undecided, stars: Int = 0, byUser: Bool = false, reason: String? = nil, color: ColorLabel? = nil) {
+        self.photoID = photoID; self.verdict = verdict; self.stars = stars; self.byUser = byUser; self.reason = reason; self.color = color
     }
 }
 
@@ -184,8 +191,10 @@ public struct Person: Codable, Sendable, Hashable, Identifiable {
     public var isHidden: Bool
     /// How strongly this person is retouched, in percent of the setting of a photo. `nil` means 100.
     public var retouch: Double?
-    public init(id: String = UUID().uuidString, name: String? = nil, isHidden: Bool = false, retouch: Double? = nil) {
-        self.id = id; self.name = name; self.isHidden = isHidden; self.retouch = retouch
+    /// How many photos of this person auto-cull keeps at least. `nil` means as many as for everyone.
+    public var minimumKept: Int?
+    public init(id: String = UUID().uuidString, name: String? = nil, isHidden: Bool = false, retouch: Double? = nil, minimumKept: Int? = nil) {
+        self.id = id; self.name = name; self.isHidden = isHidden; self.retouch = retouch; self.minimumKept = minimumKept
     }
 }
 
