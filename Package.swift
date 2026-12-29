@@ -7,6 +7,7 @@ let package = Package(
     platforms: [.macOS(.v26)],
     products: [
         .library(name: "Engine", targets: ["Engine"]),
+        .library(name: "UpdateKit", targets: ["UpdateKit"]),
         .executable(name: "framiqctl", targets: ["framiqctl"]),
     ],
     dependencies: [
@@ -25,10 +26,12 @@ let package = Package(
             "FramIQCore", "PerformanceKit", "CullingKit", "ProjectStore",
             "ImportKit", "AnalysisKit", "DevelopKit", "ExportKit",
         ]),
+        .target(name: "UpdateKit"),
         .target(name: "DemoKit"),
         .executableTarget(name: "framiqctl", dependencies: ["Engine", "DemoKit"]),
         .testTarget(name: "CullingKitTests", dependencies: ["CullingKit", "PerformanceKit"]),
         .testTarget(name: "DevelopKitTests", dependencies: ["DevelopKit"]),
+        .testTarget(name: "UpdateKitTests", dependencies: ["UpdateKit"]),
         .testTarget(name: "EngineTests", dependencies: ["Engine", "DemoKit"]),
     ],
     swiftLanguageModes: [.v6]

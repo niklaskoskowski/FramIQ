@@ -8,6 +8,7 @@
 
 /* Begin PBXBuildFile section */
 		0D5BDE45D88C1F4EEA9ADC91 /* AppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2110AABAB51F579E81FB57B /* AppModel.swift */; };
+		1BDA7EDBE28AFEF0C62603E8 /* UpdateKit in Frameworks */ = {isa = PBXBuildFile; productRef = F72C042BA77521C7C93FF65B /* UpdateKit */; };
 		48C472640A45DE0AE62112E4 /* Credits.html in Resources */ = {isa = PBXBuildFile; fileRef = 0E1E8173B14E4AF7B9D43C22 /* Credits.html */; };
 		4AB24564C85F16AA074642CB /* Sheets.swift in Sources */ = {isa = PBXBuildFile; fileRef = E89F7534B4DE65CE4B5722DE /* Sheets.swift */; };
 		5A50622621290D89E6743C9D /* Titles.swift in Sources */ = {isa = PBXBuildFile; fileRef = 71691FD4D92FD1899D75AAE6 /* Titles.swift */; };
@@ -48,6 +49,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				5DFD5C40BF4B0D28D0F1B401 /* Engine in Frameworks */,
+				1BDA7EDBE28AFEF0C62603E8 /* UpdateKit in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -118,6 +120,7 @@
 			name = FramIQ;
 			packageProductDependencies = (
 				43B99BCCC0D3D51599A2D2EC /* Engine */,
+				F72C042BA77521C7C93FF65B /* UpdateKit */,
 			);
 			productName = FramIQ;
 			productReference = 9CF092776411F6D07D15AAE9 /* FramIQ.app */;
@@ -392,6 +395,10 @@
 		43B99BCCC0D3D51599A2D2EC /* Engine */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = Engine;
+		};
+		F72C042BA77521C7C93FF65B /* UpdateKit */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = UpdateKit;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

@@ -8,6 +8,9 @@ struct AppCommands: Commands {
     private var canUseKeys: Bool { model.photoID != nil && model.mode != .export && model.sheet == nil && model.alert == nil }
 
     var body: some Commands {
+        CommandGroup(after: .appInfo) {
+            Button("Nach Updates suchen …") { Task { await model.checkForUpdates() } }.disabled(model.isUpdating)
+        }
         CommandGroup(replacing: .newItem) {
             Button("Neues Projekt …") { model.createProject() }.keyboardShortcut("n")
             Button("Projekt öffnen …") { model.chooseProject() }.keyboardShortcut("o")

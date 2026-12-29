@@ -29,14 +29,20 @@ struct RootView: View {
 
     var body: some View {
         @Bindable var model = model
-        Group {
+        ZStack {
             if model.engine == nil { WelcomeView() } else { ProjectView() }
         }
         .dropDestination(for: URL.self) { urls, _ in model.receive(urls) }
+        .task {
+            model.reopenProjectAfterUpdate()
+            #if !DEBUG
+            await model.watchForUpdates()
+            #endif
+        }
         .alert(model.alert?.title ?? "", isPresented: Binding { model.alert != nil } set: { if !$0 { model.alert = nil } }, presenting: model.alert) { alert in
             if let action = alert.action {
                 Button(action.label, role: action.role) { action.run() }
-                Button("Abbrechen", role: .cancel) {}
+                Button(alert.cancelLabel, role: .cancel) {}
             }
         } message: { alert in
             if let text = alert.text { Text(text) }
@@ -59,6 +65,7 @@ struct WelcomeView: View {
                 Button("Projekt öffnen …") { model.chooseProject() }
             }
             .fixedSize(horizontal: false, vertical: true)
+            if model.isUpdating { ProgressView("Update wird geladen") }
             if !model.recentProjects.isEmpty {
                 List(model.recentProjects.prefix(5), id: \.self) { url in
                     Button { model.openProject(url) } label: {
@@ -79,6 +86,7 @@ struct WelcomeView: View {
 
 struct SettingsView: View {
     @AppStorage("powerMode") private var powerMode = PowerMode.auto
+    @AppStorage("checksForUpdates") private var checksForUpdates = true
     @State private var isMeasuring = false
     @State private var plan = DevicePlan.stored
 
@@ -90,6 +98,8 @@ struct SettingsView: View {
                 Text("Maximum").tag(PowerMode.maximum)
             }
             .help("Automatisch drosselt im Akkubetrieb. Bei Hitze oder wenig Speicher drosselt jede Stufe.")
+            Toggle("Automatisch nach Updates suchen", isOn: $checksForUpdates)
+                .help("Fragt GitHub nach der neuesten Version. Fotos und Projekte werden nie übertragen.")
             LabeledContent("Schnellster Prozessor für die Bewertung") {
                 Text(plan.fastest(for: .featurePrint)?.title ?? "Noch nicht gemessen")
             }

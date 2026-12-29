@@ -5,9 +5,6 @@ on:
   pull_request:
 permissions:
   contents: read
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
 
 jobs:
   build:
@@ -18,7 +15,16 @@ jobs:
       - uses: actions/checkout@v7
       - run: swift test
       - name: Build app
-        run: xcodebuild -project FramIQ.xcodeproj -scheme FramIQ -configuration Release -destination 'platform=macOS,arch=arm64' build
+        run: |
+          xcodebuild -project FramIQ.xcodeproj -scheme FramIQ -configuration Release -derivedDataPath build \
+            -destination 'platform=macOS,arch=arm64' CURRENT_PROJECT_VERSION=${{ github.run_number }} build
+          codesign --verify --deep --strict build/Build/Products/Release/FramIQ.app
+          ditto -c -k --keepParent build/Build/Products/Release/FramIQ.app FramIQ.zip
+      - uses: actions/upload-artifact@v7
+        with:
+          name: app
+          path: FramIQ.zip
+          if-no-files-found: error
 
   secrets:
     name: No secrets or photos
@@ -29,3 +35,25 @@ jobs:
           fetch-depth: 0
       - run: Scripts/check-repo.sh
       - run: docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.30.1 git /repo --redact --no-banner
+
+  # Installed apps look for the latest release and offer it as an update.
+  release:
+    name: Publish build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [build, secrets]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency: release
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: app
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD: ${{ github.run_number }}
+        run: |
+          git log -1 --format=%s > notes.txt
+          gh release create "build-$BUILD" FramIQ.zip --target "$GITHUB_SHA" --title "Build $BUILD" --notes-file notes.txt --latest

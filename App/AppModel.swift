@@ -1,6 +1,7 @@
 import AppKit
 import Engine
 import SwiftUI
+import UpdateKit
 import UniformTypeIdentifiers
 
 @MainActor @Observable
@@ -15,12 +16,15 @@ final class AppModel {
         var title: String
         var text: String?
         var action: Action?
+        var cancelLabel = "Abbrechen"
     }
 
     private(set) var engine: ProjectEngine?
     private(set) var data = ProjectStore.Snapshot()
     private(set) var photos: [String: Photo] = [:]
     private(set) var groups: [PhotoGroup] = []
+    /// With several shoots in one project, a time alone is ambiguous.
+    private(set) var spansSeveralDays = false
     let thumbnails = ImageCache()
 
     var mode = Mode.cull { didSet { viewport = Viewport() } }
@@ -33,6 +37,7 @@ final class AppModel {
     var sheet: Sheet?
     var alert: Alert?
     private(set) var job: Job?
+    private(set) var isUpdating = false
     private(set) var copiedLook: Adjustments?
     private var task: Task<Void, Never>?
     @ObservationIgnored private var isAnalyzing = false
@@ -215,6 +220,8 @@ final class AppModel {
         lastRefresh = .now
         attempt("Das Projekt konnte nicht gelesen werden.") { data = try engine.store.snapshot() }
         photos = Dictionary(uniqueKeysWithValues: data.photos.map { ($0.id, $0) })
+        let dates = data.photos.compactMap(\.capturedAt)
+        spansSeveralDays = dates.first.flatMap { first in dates.last.map { !Calendar.current.isDate(first, inSameDayAs: $0) } } ?? false
         updateGroups()
     }
 
@@ -406,6 +413,58 @@ final class AppModel {
         panel.canCreateDirectories = true
         panel.prompt = prompt
         return panel.runModal() == .OK ? panel.url : nil
+    }
+
+    // MARK: Updates
+
+    var checksForUpdates: Bool { UserDefaults.standard.object(forKey: "checksForUpdates") as? Bool ?? true }
+
+    /// Looks for a newer build at launch and every six hours. Fails silently, for example when offline.
+    func watchForUpdates() async {
+        while !Task.isCancelled {
+            if checksForUpdates, alert == nil, sheet == nil, let update = try? await Updater.check(currentBuild: Self.build) { offer(update) }
+            try? await Task.sleep(for: .seconds(6 * 3600))
+        }
+    }
+
+    func checkForUpdates() async {
+        do {
+            if let update = try await Updater.check(currentBuild: Self.build) { offer(update) }
+            else { alert = Alert(title: "\(AppInfo.name) ist aktuell.") }
+        } catch { show("Die Suche nach Updates hat nicht geklappt.", error) }
+    }
+
+    private static let build = (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String).flatMap(Int.init) ?? 0
+
+    private func offer(_ update: AvailableUpdate) {
+        alert = Alert(title: "Eine neue Version ist da.", text: update.notes,
+                      action: .init(label: "Installieren und neu starten") { self.install(update) }, cancelLabel: "Später")
+    }
+
+    private func install(_ update: AvailableUpdate) {
+        // A restart may interrupt the analysis, but never a copy or an export.
+        guard !isWorking || isAnalyzing else {
+            alert = Alert(title: "Das Update kann gerade nicht installiert werden.", text: "Warte, bis „\(job?.label ?? "")“ fertig ist.")
+            return
+        }
+        let project = engine?.store.url.path
+        isUpdating = true
+        Task {
+            defer { isUpdating = false }
+            do {
+                try await Updater.install(update, replacing: Bundle.main.bundleURL)
+                UserDefaults.standard.set(project, forKey: "reopenProject")
+                try Updater.relaunchAfterExit(Bundle.main.bundleURL)
+                NSApp.terminate(nil)
+            } catch { show("Das Update wurde nicht installiert.", error) }
+        }
+    }
+
+    /// After an update the project that was open comes back.
+    func reopenProjectAfterUpdate() {
+        guard let path = UserDefaults.standard.string(forKey: "reopenProject") else { return }
+        UserDefaults.standard.removeObject(forKey: "reopenProject")
+        openProject(URL(filePath: path))
     }
 
     // MARK: Jobs and messages

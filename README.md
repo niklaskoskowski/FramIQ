@@ -15,6 +15,7 @@
 - **Auto-Auswahl:** erst Vorschau, dann anwenden. Eigene Entscheidungen bleiben, Belichtungsreihen werden nie abgelehnt.
 - **Look:** Belichtung, Weißabgleich, Kontrast, Lichter, Tiefen, Tonkurve, einzelne Farben, Vignette, Körnung, Zuschnitt, `.cube`-LUTs und der Look der Kamera.
 - **Export:** JPEG, HEIF oder TIFF, auch als 1:1, 4:5 und 9:16. Der Aufnahmeort wird standardmäßig entfernt.
+- **Updates:** Nach jeder geprüften Änderung auf `main` bietet die App die neue Version an und installiert sie auf Wunsch.
 - **Widerrufen** für jede Aktion, auch für ganze Stapel.
 
 ![Bearbeiten: ein RAW mit Histogramm und Reglern](docs/bearbeiten.png)
@@ -23,7 +24,7 @@
 
 - Die Auto-Auswahl trifft den eigenen Favoriten noch nicht zuverlässig. Vorschläge bitte prüfen.
 - Lachen oder Blinzeln kann als geschlossene Augen gelten.
-- RAWs öffnet Apples Decoder: RAW 9 ab macOS 27, sonst eine ältere Version. Kennt Apple die Kamera nicht, wird das Kamera-JPEG benutzt. Mit echten RAWs ist die App noch nicht getestet, nur mit künstlichen DNGs.
+- RAWs öffnet Apples Decoder: RAW 9 ab macOS 27, sonst eine ältere Version. Kennt Apple die Kamera nicht, wird das Kamera-JPEG benutzt. Mit echten RAWs ist die App noch nicht getestet, nur mit künstlichen DNGs. RAW 9 ist auf einem echten Mac mit macOS 27 noch ungeprüft.
 
 ## Geplant
 
@@ -39,7 +40,12 @@
 
 ## Installieren
 
-Es gibt noch keine fertige App zum Download. Du brauchst einen Mac mit Apple-Chip, macOS 26 oder neuer und Xcode 27.
+Du brauchst einen Mac mit Apple-Chip und macOS 26 oder neuer.
+
+1. [FramIQ.zip](https://github.com/niklaskoskowski/FramIQ/releases/latest/download/FramIQ.zip) laden, entpacken und die App in den Ordner „Programme“ bewegen.
+2. Beim ersten Start blockiert macOS die App, weil sie nicht von Apple geprüft (notarisiert) ist. Du kannst sie unter Systemeinstellungen, „Datenschutz & Sicherheit“ erlauben oder sie selbst bauen.
+
+Zum Selberbauen brauchst du Xcode 27:
 
 ```bash
 git clone https://github.com/niklaskoskowski/FramIQ.git
@@ -63,14 +69,17 @@ Dann `FramIQ.xcodeproj` in Xcode öffnen und starten.
 
 ## English
 
-FramIQ is a native Mac app for culling, grading and exporting photos. Everything runs locally: no cloud, no subscription,
-no network connections. Originals are never changed. The interface is in German.
+FramIQ is a native Mac app for culling, grading and exporting photos. Everything runs locally, without a cloud or a
+subscription. The only network connection is the update check on GitHub, which can be turned off in the settings. Originals
+are never changed. The interface is in German.
 
 **Status: early (0.1).** Culling (series, brackets, sharpness, faces, auto-cull with preview), color grading with `.cube`
 LUTs, and export work. Auto-cull does not yet reliably pick your own favorite, and RAW development has only been tested
 with synthetic DNG files. Automatic correction, people, captions, the web gallery, style learning and retouching are planned.
 
-**Build:** Apple silicon, macOS 26 or later, Xcode 27. Open `FramIQ.xcodeproj` and run.
+**Install:** [FramIQ.zip](https://github.com/niklaskoskowski/FramIQ/releases/latest/download/FramIQ.zip) needs Apple silicon
+and macOS 26 or later. The app is not notarized, so macOS asks you to allow it under Privacy & Security.
+**Build:** open `FramIQ.xcodeproj` in Xcode 27 and run.
 
 ### Structure
 
@@ -84,6 +93,7 @@ with synthetic DNG files. Automatic correction, people, captions, the web galler
 | `CullingKit` | grouping, scoring, auto-cull (pure logic) |
 | `DevelopKit` | RAW, color, LUTs, crops |
 | `ExportKit` | formats, metadata, watermark |
+| `UpdateKit` | finds, checks and installs new builds |
 | `PerformanceKit` | throttling by heat, memory and battery |
 | `framiqctl` | command line: `demo`, `cull`, `evaluate`, `benchmark` |
 

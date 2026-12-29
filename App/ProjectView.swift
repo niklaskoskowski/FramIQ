@@ -104,7 +104,8 @@ private struct GroupRow: View {
     private var cover: String { group.photoIDs.first { model.decision($0).verdict == .keep } ?? group.photoIDs[0] }
     private var title: String {
         guard let photo = model.photos[group.photoIDs[0]] else { return "" }
-        return photo.capturedAt?.formatted(date: .omitted, time: .shortened) ?? photo.baseName
+        guard let date = photo.capturedAt else { return photo.baseName }
+        return model.spansSeveralDays ? date.formatted(.dateTime.day().month().year(.twoDigits).hour().minute()) : date.formatted(date: .omitted, time: .shortened)
     }
 }
 
@@ -112,7 +113,9 @@ private struct JobStatus: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        if let job = model.job {
+        if model.isUpdating {
+            ProgressView { Text("Update wird geladen") }.progressViewStyle(.linear).font(.callout).padding(12).background(.bar)
+        } else if let job = model.job {
             HStack {
                 Group {
                     if job.total > 0 { ProgressView(value: Double(job.done), total: Double(job.total)) { Text(job.label) } }

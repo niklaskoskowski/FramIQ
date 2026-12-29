@@ -143,3 +143,11 @@ struct SocialCropTests {
         }
     }
 }
+
+struct BlankImageTests {
+    @Test func recognizesAFailedDecoder() {
+        #expect(RAWDeveloper.isBlank(solid(0.7, 0.7, 0.7, width: 600, height: 400)))
+        let spot = solid(0.8, 0.6, 0.6, width: 120, height: 120).transformed(by: CGAffineTransform(translationX: 200, y: 150))
+        #expect(!RAWDeveloper.isBlank(spot.composited(over: solid(0.7, 0.7, 0.7, width: 600, height: 400))))
+    }
+}
