@@ -83,6 +83,7 @@ final class AppModel {
     private(set) var presets = PresetStore.standard.load()
     var learned = Learned()
     var sharing = Sharing()
+    var sites = Sites()
     private var task: Task<Void, Never>?
     private var isAnalyzing = false
     @ObservationIgnored private var resumesAnalysis = false
@@ -107,6 +108,7 @@ final class AppModel {
         refresh()
         process()
         startLearning()
+        Task { await receiveFromSites() }
     }
 
     func close() {
@@ -159,15 +161,30 @@ final class AppModel {
             for candidate in [URL(filePath: file.projectPath), url.deletingLastPathComponent().appending(path: folder)]
             where ProjectStore.projectID(at: candidate) == file.info.id { return openProject(candidate) }
 
-            let panel = NSSavePanel()
-            panel.nameFieldStringValue = folder
-            panel.directoryURL = url.deletingLastPathComponent()
-            panel.allowedContentTypes = [Self.projectType]
-            panel.message = "Das Projekt wird aus der Projektdatei wiederhergestellt. Wo soll es liegen?"
-            panel.prompt = "Projekt wiederherstellen"
-            guard panel.runModal() == .OK, let target = panel.url else { return }
+            guard let target = chooseRestoreTarget(folder, in: url.deletingLastPathComponent()) else { return }
             open(try ProjectEngine.restore(file, from: url, to: target))
         }
+    }
+
+    private func chooseRestoreTarget(_ name: String, in folder: URL?) -> URL? {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = name
+        if let folder { panel.directoryURL = folder }
+        panel.allowedContentTypes = [Self.projectType]
+        panel.message = "Das Projekt wird aus der Projektdatei wiederhergestellt. Wo soll es liegen?"
+        panel.prompt = "Projekt wiederherstellen"
+        return panel.runModal() == .OK ? panel.url : nil
+    }
+
+    /// Restores a project whose file does not stay where it is now.
+    func restoreProject(from url: URL, name: String) throws {
+        let file = try ProjectFile(contentsOf: url)
+        guard let target = chooseRestoreTarget("\(name).\(AppInfo.projectExtension)", in: nil) else { return }
+        let restored = try ProjectEngine.restore(file, from: url, to: target)
+        var info = try restored.store.snapshot().info
+        info.filePath = nil
+        try restored.store.update(info)
+        open(restored)
     }
 
     private static let projectType = UTType(exportedAs: "io.github.niklaskoskowski.framiq.project", conformingTo: .package)

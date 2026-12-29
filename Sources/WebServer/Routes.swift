@@ -120,7 +120,7 @@ struct Routes: Sendable {
     private func share(_ context: GalleryContext) throws -> Share {
         guard context.isPublic || context.isLocal else { throw HTTPError(.forbidden) }
         let token = try context.parameters.require("token")
-        guard token.count == 40, let share = try backend.share(token: token), !share.isExpired, !share.isOffline else { throw HTTPError(.notFound) }
+        guard token.count == 40, let share = try backend.share(token: token), !share.isExpired, !share.isOffline, share.siteID == nil else { throw HTTPError(.notFound) }
         return share
     }
 

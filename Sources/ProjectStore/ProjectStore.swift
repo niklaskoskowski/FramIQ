@@ -219,6 +219,12 @@ public final class ProjectStore: Sendable {
                 t.column("downloaded", .jsonText).notNull()
             }
         }
+        migrator.registerMigration("8") { db in
+            try db.alter(table: "shares") { t in
+                t.add(column: "siteID", .text)
+                t.add(column: "publishedAt", .datetime)
+            }
+        }
         return migrator
     }
 
@@ -457,6 +463,19 @@ public final class ProjectStore: Sendable {
 
     public func activity(shareID: String) throws -> GalleryActivity { try db.read { db in try GalleryActivity.fetchOne(db, key: shareID) } ?? GalleryActivity(shareID: shareID) }
     public func save(_ activity: GalleryActivity) throws { try db.write { db in try activity.save(db) } }
+
+    /// Takes over what a web server collected.
+    /// - Returns: whether anything is new.
+    public func receive(_ picks: [ClientPick], _ activity: GalleryActivity) throws -> Bool {
+        try db.write { db in
+            let known = try ClientPick.filter(Column("shareID") == activity.shareID).fetchAll(db)
+            guard try Set(known) != Set(picks) || GalleryActivity.fetchOne(db, key: activity.shareID) != activity else { return false }
+            try ClientPick.filter(Column("shareID") == activity.shareID).deleteAll(db)
+            for pick in picks { try pick.insert(db) }
+            try activity.save(db)
+            return true
+        }
+    }
 
     public func addVisit(shareID: String) throws {
         try db.write { db in

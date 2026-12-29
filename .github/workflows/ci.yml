@@ -13,6 +13,8 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
+      # Without PHP the access checks of the web server would be skipped.
+      - run: command -v php || brew install --quiet php
       - run: swift test
       - name: Build app
         run: |
@@ -42,6 +44,7 @@ jobs:
         with:
           fetch-depth: 0
       - run: Scripts/check-repo.sh
+      - run: php -l Sources/SiteKit/Resources/framiq.php
       - run: docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.30.1 git /repo --redact --no-banner
 
   # Installed apps look for the latest release and offer it as an update.

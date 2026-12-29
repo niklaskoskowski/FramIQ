@@ -250,9 +250,13 @@ public struct Share: Codable, Sendable, Hashable, Identifiable {
     /// Handed over as a folder instead of a link. Never reachable through the server.
     public var isOffline: Bool
     public var settings: GallerySettings
+    /// Web server that shows the gallery. `nil` for this Mac or a folder.
+    public var siteID: String?
+    /// When the web server got the last version completely.
+    public var publishedAt: Date?
     public init(id: String = UUID().uuidString, token: String, pin: String, title: String, photoIDs: [String], createdAt: Date = .now, expiresAt: Date, isOffline: Bool = false,
-                settings: GallerySettings = GallerySettings()) {
-        self.settings = settings
+                settings: GallerySettings = GallerySettings(), siteID: String? = nil) {
+        self.settings = settings; self.siteID = siteID
         self.id = id; self.token = token; self.pin = pin; self.title = title; self.photoIDs = photoIDs
         self.createdAt = createdAt; self.expiresAt = expiresAt; self.isOffline = isOffline
     }

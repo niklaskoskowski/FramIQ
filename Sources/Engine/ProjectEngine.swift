@@ -10,6 +10,7 @@
 @_exported import PerformanceKit
 @_exported import ProjectStore
 @_exported import RetouchKit
+@_exported import SiteKit
 @_exported import StyleKit
 @_exported import WebServer
 import CoreImage

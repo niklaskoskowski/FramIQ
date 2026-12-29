@@ -486,6 +486,68 @@ import Testing
         #expect(try engine.store.snapshot().picks.isEmpty && engine.store.snapshot().activity.isEmpty)
     }
 
+    private static let php = ["/opt/homebrew/bin/php", "/usr/local/bin/php", "/usr/bin/php"].first { FileManager.default.isExecutableFile(atPath: $0) }
+
+    @Test(.enabled(if: php != nil)) func webServerShowsGalleriesAndSendsChoicesBack() async throws {
+        let engine = try await processed(), ids = try engine.store.snapshot().photos.map(\.id), web = folder.appending(path: "web"), port = Int.random(in: 20000..<50000)
+        let site = Site(address: try #require(Site.address(from: "127.0.0.1:\(port)"))), keys = SiteKeys(password: "geheim"), client = SiteClient(site: site, keys: keys)
+        try FileManager.default.createDirectory(at: web, withIntermediateDirectories: true)
+        let file = try SiteFile.contents(for: site, keys: keys)
+        #expect(!String(decoding: file, as: UTF8.self).contains("geheim") && !String(decoding: file, as: UTF8.self).contains("%KEY%"))
+        try file.write(to: web.appending(path: SiteFile.name))
+        let process = Process()
+        process.executableURL = URL(filePath: Self.php!)
+        process.arguments = ["-S", "127.0.0.1:\(port)", "-t", web.path]
+        (process.standardOutput, process.standardError) = (FileHandle.nullDevice, FileHandle.nullDevice)
+        try process.run()
+        defer { process.terminate() }
+        for _ in 0..<100 where (try? await client.check()) == nil { try await Task.sleep(for: .milliseconds(50)) }
+
+        var settings = GallerySettings(); settings.download = .web
+        var share = Share(token: Secret.token(), pin: "111111", title: "Fest", photoIDs: Array(ids.prefix(2)), expiresAt: .now.addingTimeInterval(600), settings: settings, siteID: site.id)
+        try engine.store.add(share)
+        #expect(try await engine.receive(from: client) == false)
+        #expect(try await engine.publish(share, to: client) == 0)
+        share = try #require(try engine.store.share(token: share.token))
+        #expect(share.publishedAt != nil)
+        // Nothing about the camera, the place or the Mac is in any file on the server.
+        let files = try #require(FileManager.default.enumerator(at: web, includingPropertiesForKeys: nil)?.compactMap { $0 as? URL }.filter { $0.path.contains("-large") || $0.path.contains("-download") || $0.path.contains("-small") })
+        #expect(files.count == 6)
+        for file in files {
+            let data = try Data(contentsOf: file), start = try #require(data.range(of: Data([0xff, 0xd8, 0xff]))?.lowerBound)
+            let properties = try #require(CGImageSourceCreateWithData(data.suffix(from: start) as CFData, nil).flatMap { CGImageSourceCopyPropertiesAtIndex($0, 0, nil) } as? [CFString: Any])
+            #expect(properties[kCGImagePropertyGPSDictionary] == nil && (properties[kCGImagePropertyTIFFDictionary] as? [CFString: Any])?[kCGImagePropertyTIFFModel] == nil && data.range(of: Data("DEMO".utf8)) == nil && data.range(of: Data("/Users/".utf8)) == nil)
+        }
+        // The same again sends nothing new, because every photo is there already.
+        let before = try await client.files(token: share.token), dates = try files.map { try $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate }
+        try await engine.publish(share, to: client)
+        #expect(try await client.files(token: share.token) == before)
+        #expect(try files.map { try URL(filePath: $0.path).resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate } == dates)
+
+        // The client chooses in the browser.
+        let session = URLSession(configuration: .ephemeral)
+        for (path, body) in [("login", #"{"pin":"111111"}"#), ("photos/\(ids[1])", #"{"isLiked":true,"comment":"Dieses!"}"#)] {
+            var request = URLRequest(url: try #require(URL(string: site.link(token: share.token) + "&p=" + path)))
+            request.httpMethod = "POST"; request.httpBody = Data(body.utf8); request.setValue("1", forHTTPHeaderField: "X-FramIQ")
+            #expect(try await (session.data(for: request).1 as? HTTPURLResponse)?.statusCode == 204)
+        }
+        #expect(try await engine.receive(from: client) == true)
+        #expect(try await engine.receive(from: client) == false)
+        let snapshot = try engine.store.snapshot()
+        #expect(snapshot.picks == [ClientPick(shareID: share.id, photoID: ids[1], isLiked: true, comment: "Dieses!")] && snapshot.activity[share.id]?.visits == 1)
+
+        // A project goes to another Mac and becomes a new project there.
+        try await engine.store(on: client)
+        let stored = try #require(try await client.projects().first), copy = folder.appending(path: "vom Server.iq")
+        try stored.contents.write(to: copy)
+        let restored = try ProjectEngine.restore(ProjectFile(contentsOf: copy), from: copy, to: folder.appending(path: "Zweiter.framiq"))
+        #expect(try restored.store.snapshot().photos.count == snapshot.photos.count)
+        // The connection moves in a file with a password.
+        let packed = try SiteTransfer.pack(site, keys, password: "ein langes Wort")
+        #expect(try SiteTransfer.unpack(packed, password: "ein langes Wort").site == site && SiteTransfer.unpack(packed, password: "ein langes Wort").keys == keys && packed.range(of: Data("geheim".utf8)) == nil)
+        #expect(throws: SiteTransfer.Problem.self) { try SiteTransfer.unpack(packed, password: "falsch") }
+    }
+
     @Test func offlineGalleryComesBack() async throws {
         let engine = try await processed(), ids = Array(try engine.store.snapshot().photos.map(\.id).prefix(2)), target = folder.appending(path: "Galerie")
         let share = try await engine.writeOfflineGallery(title: "</script>Fest", photoIDs: ids, to: target)

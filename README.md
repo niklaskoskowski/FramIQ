@@ -31,7 +31,8 @@
 - **Vorgaben und virtuelle Kopien:** Einstellungen sichern und auswählen, was davon übertragen wird. Ein Foto kann in mehreren Fassungen im Projekt liegen, die Datei gibt es nur einmal.
 - **Export:** JPEG, HEIF oder TIFF, auch als 1:1, 4:5 und 9:16. Der Aufnahmeort wird standardmäßig entfernt.
 - **Handy:** im selben WLAN im Browser aussortieren, per Wischen und mit Zugangscode.
-- **Kundengalerien:** Kunden wählen Fotos aus und schreiben Kommentare, per Link mit PIN oder in einem Ordner, der ohne Internet funktioniert. Mit Alben, Titelbild, Logo, eigener Farbe, Wasserzeichen, Deutsch oder Englisch, Downloads mit eigener PIN und Höchstzahl, Gastzugang nur zum Ansehen und einer Übersicht über Besuche und Downloads.
+- **Kundengalerien:** Kunden wählen Fotos aus und schreiben Kommentare, per Link mit PIN oder in einem Ordner, der ohne Internet funktioniert. Der Link führt auf deinen eigenen Webserver oder auf diesen Mac. Mit Alben, Titelbild, Logo, eigener Farbe, Wasserzeichen, Deutsch oder Englisch, Downloads mit eigener PIN und Höchstzahl, Gastzugang nur zum Ansehen und einer Übersicht über Besuche und Downloads.
+- **Eigener Webserver:** FramIQ legt eine einzelne Datei `framiq.php` auf deinen Server (PHP 8.1 oder neuer, keine Datenbank) und veröffentlicht dort Galerien. Der Mac darf danach aus sein. Hoch gehen nur verkleinerte Fotos ohne Ort und Kameradaten, volle Größe nur bei erlaubtem Download. Auf Wunsch liegt auch die Projektdatei dort, verschlüsselt, zum Weiterarbeiten auf einem anderen Mac.
 - **Eigener Geschmack:** Die App lernt lokal aus deiner Auswahl und deinen fertigen Bearbeitungen. Das Gelernte wird nur benutzt, wenn es in Tests besser abschneidet als der Standard.
 - **Projektdatei `.iq`:** JSON mit Projektdetails, Fotoliste, Auswahl und Bearbeitungen. Damit lässt sich ein Projekt woanders wiederherstellen. Verschobene Fotos findet die App wieder. Personen und Gesichtsdaten stehen nicht darin.
 - **Updates:** Nach jeder geprüften Änderung auf `main` bietet die App die neue Version an und installiert sie auf Wunsch.
@@ -47,7 +48,8 @@
 - Lachen oder Blinzeln kann als geschlossene Augen gelten.
 - Panoramen sind nur mit künstlichen Schwenks geprüft, Hochzeitsmomente nur mit künstlichen Beispielen. FramIQ hält Panoramen zusammen, setzt sie aber nicht zusammen.
 - Dieselbe Person kann in mehreren Gruppen landen, zum Beispiel mit Sonnenbrille oder im Profil. Zusammenführen geht per Ziehen.
-- Für Links an Kunden braucht der Mac eine öffentliche HTTPS-Adresse, zum Beispiel über Tailscale Funnel, und er muss wach bleiben. Getestet ist das mit einem Tunnel von Cloudflare, Tailscale selbst noch nicht. Die Galerie als Ordner braucht das nicht.
+- Der Webserver ist mit FTPS und PHP 8.3 auf einem echten Server getestet. Der Weg über SFTP ist nur in Teilen geprüft.
+- Für Links zu diesem Mac braucht er eine öffentliche HTTPS-Adresse, zum Beispiel über Tailscale Funnel, und er muss wach bleiben. Getestet ist das mit einem Tunnel von Cloudflare, Tailscale selbst noch nicht. Eine Galerie auf dem Webserver oder als Ordner braucht das nicht.
 - Bildtexte zählen auf macOS 26 nur Erkanntes auf. Ab macOS 27 beschreibt Apples lokales Sprachmodell das Foto; das ist noch ungeprüft.
 - Der eigene Stil ist nur mit künstlichen Beispielen getestet, noch nicht mit echten Bearbeitungen.
 - Retusche braucht ausreichend große, erkennbare Gesichter. Vorgeschlagene Flecken bitte prüfen, auch ein Haaransatz kann als Fleck gelten.
@@ -107,7 +109,7 @@ if you turn on people. The built-in web server is off until you turn it on. Orig
 
 **Status: early (0.1).** Culling (series, brackets, panoramas, moments, sharpness, faces, auto-cull with preview or to a fixed number, a minimum per person, color labels, highlights, warnings), color grading with `.cube`
 LUTs, lens correction, automatic exposure and white balance, scene matching, horizon levelling and portrait crops, subject and painted masks, presets, virtual copies, sharpening and noise reduction, face retouching, people, captions, search by
-content, a web view for culling on a phone, client galleries (link with PIN or offline folder, albums, downloads, guests), learning your own taste and
+content, a web view for culling on a phone, client galleries (on your own web server with one PHP file, from the Mac, or as an offline folder), learning your own taste and
 style, portable project files (`.iq`) and export work. Auto-cull does not yet reliably pick your own favorite. RAW files
 are developed by Apple's decoder, or by LibRaw if macOS does not know the camera. Tested with real files from a Canon EOS R8,
 a Sony A7 III and a Fujifilm X100VI (DNG).
@@ -134,6 +136,7 @@ and macOS 26 or later. The app is not notarized, so macOS asks you to allow it u
 | `StyleKit` | learns taste and style, tested before use |
 | `CaptionKit` | captions from recognized facts |
 | `WebServer` | phone view and client galleries (Hummingbird) |
+| `SiteKit` | client galleries on a web server with `framiq.php` |
 | `ExportKit` | formats, metadata, watermark |
 | `UpdateKit` | finds, checks and installs new builds |
 | `PerformanceKit` | throttling by heat, memory and battery |

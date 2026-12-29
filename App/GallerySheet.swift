@@ -4,12 +4,13 @@ import UniformTypeIdentifiers
 
 /// Creates a client gallery, or changes one that clients already use.
 struct GallerySheet: View {
-    enum Target: Hashable { case link, folder }
+    enum Target: Hashable { case link, folder, site(Site.ID) }
     private enum Source { case kept, selection }
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     @AppStorage("publicHost") private var publicHost = ""
-    @AppStorage("galleryTarget") private var prefersFolder = true
+    /// `folder`, `link` or the web server used last.
+    @AppStorage("galleryPlace") private var place = ""
     /// Look and rights of the last gallery, as a start for the next one.
     @AppStorage("galleryDesign") private var design = Data()
 
@@ -23,6 +24,7 @@ struct GallerySheet: View {
 
     init(existing: Share? = nil) {
         self.existing = existing
+        _target = State(initialValue: existing?.siteID.map { .site($0) } ?? .link)
         _title = State(initialValue: existing?.title ?? "")
         _settings = State(initialValue: existing?.settings ?? GallerySettings())
         _grouping = State(initialValue: existing?.settings.albums.isEmpty == false ? .own : .none)
@@ -41,15 +43,15 @@ struct GallerySheet: View {
                                 Text("In der Galerie ausgewählte (\(selection.count))").tag(Source.selection)
                             }
                         } else { LabeledContent("Behaltene Fotos", value: "\(ids.count)") }
-                        Picker("Weitergeben als", selection: $target) {
-                            Text("Link").tag(Target.link)
-                            Text("Ordner").tag(Target.folder)
+                        Picker("Weitergeben über", selection: $target) {
+                            ForEach(model.sites.list) { Text($0.name).tag(Target.site($0.id)) }
+                            Text("Diesen Mac").tag(Target.link)
+                            Text("Einen Ordner").tag(Target.folder)
                         }
-                        .pickerStyle(.segmented)
-                        .help("Ein Link funktioniert, solange dieser Mac läuft und das Projekt offen ist. Ein Ordner lässt sich verschicken und braucht kein Internet.")
+                        .help("Auf einem Webserver ist die Galerie immer erreichbar. Über diesen Mac nur, solange er läuft und das Projekt offen ist. Ein Ordner lässt sich verschicken und braucht kein Internet.")
                     }
-                    if target == .link {
-                        if existing == nil {
+                    if target != .folder {
+                        if existing == nil, target == .link {
                             TextField("Öffentliche Adresse", text: $publicHost, prompt: Text("mein-mac.example.ts.net"))
                                 .help("Damit Kunden den Link öffnen können, braucht dieser Mac eine HTTPS-Adresse, zum Beispiel über Tailscale Funnel auf Port 8787.")
                         }
@@ -91,7 +93,7 @@ struct GallerySheet: View {
                         Text("Verkleinert (\(GallerySettings.Download.webEdge) Pixel)").tag(GallerySettings.Download.web)
                         Text("Volle Größe").tag(GallerySettings.Download.full)
                     }
-                    if target == .link {
+                    if target != .folder {
                         if settings.download != .off {
                             Toggle("Eigene PIN für Downloads", isOn: Binding { settings.downloadPIN != nil } set: { settings.downloadPIN = $0 ? Secret.pin() : nil })
                             Toggle("Anzahl begrenzen", isOn: Binding { settings.downloadLimit != nil } set: { settings.downloadLimit = $0 ? min(20, max(ids.count, 1)) : nil })
@@ -110,9 +112,9 @@ struct GallerySheet: View {
             HStack {
                 Spacer()
                 Button("Abbrechen", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
-                Button(existing != nil ? "Änderungen sichern" : target == .link ? "Link erstellen" : "Ordner sichern …") { finish(ids) }
+                Button(existing != nil ? "Änderungen sichern" : target == .folder ? "Ordner sichern …" : target == .link ? "Link erstellen" : "Galerie hochladen") { finish(ids) }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(ids.isEmpty || existing == nil && target == .link && model.publicHost == nil || target == .folder && model.isBlocked)
+                    .disabled(ids.isEmpty || existing == nil && target == .link && model.publicHost == nil || target != .link && model.isBlocked)
                     .help(existing == nil && target == .link && model.publicHost == nil ? "Trage zuerst eine öffentliche Adresse ein." : "")
             }
             .padding(20)
@@ -120,7 +122,7 @@ struct GallerySheet: View {
         .frame(width: 540, height: 660)
         .onAppear {
             guard existing == nil else { days = 0; return }
-            target = prefersFolder && model.publicHost == nil ? .folder : .link
+            target = model.sites.list.first { $0.id == place }.map { .site($0.id) } ?? (place == "folder" ? .folder : place == "link" ? .link : model.sites.list.first.map { .site($0.id) } ?? (model.publicHost == nil ? .folder : .link))
             if let last = try? JSONDecoder().decode(GallerySettings.self, from: design) { settings = last }
         }
     }
@@ -180,9 +182,10 @@ struct GallerySheet: View {
         var next = settings
         (next.albums, next.coverID, next.guestPIN, next.downloadPIN, next.downloadLimit) = ([], nil, nil, nil, nil)
         design = (try? JSONEncoder().encode(next)) ?? Data()
-        prefersFolder = target == .folder
+        place = switch target { case .folder: "folder"; case .link: "link"; case .site(let id): id }
         switch target {
         case .link: model.addGallery(title: name, photoIDs: ids, days: days, settings: settings); dismiss()
+        case .site(let id): model.addGallery(title: name, photoIDs: ids, days: days, settings: settings, siteID: id); dismiss()
         case .folder: dismiss(); model.writeOfflineGallery(title: name, photoIDs: ids, settings: settings)
         }
     }

@@ -45,19 +45,24 @@ extension AppModel {
 
     func stopSharing() { if sharing.isOn { share(isOn: false, allowsNetwork: false) } }
 
-    func addGallery(title: String, photoIDs: [String], days: Int, settings: GallerySettings) {
-        let share = Share(token: Secret.token(), pin: Secret.pin(besides: [settings.guestPIN]), title: title, photoIDs: photoIDs, expiresAt: .now.addingTimeInterval(Double(days) * 86400), settings: settings)
+    func addGallery(title: String, photoIDs: [String], days: Int, settings: GallerySettings, siteID: String? = nil) {
+        let share = Share(token: Secret.token(), pin: Secret.pin(besides: [settings.guestPIN]), title: title, photoIDs: photoIDs, expiresAt: .now.addingTimeInterval(Double(days) * 86400), settings: settings, siteID: siteID)
         attempt("Die Galerie konnte nicht erstellt werden.") { try engine?.store.add(share) }
         refresh()
+        if siteID != nil { return publish(share) }
         if !sharing.isOn { self.share(isOn: true, allowsNetwork: false) }
     }
 
     func update(_ share: Share) {
+        var share = share
+        // Until the web server has the change.
+        share.publishedAt = nil
         attempt("Die Galerie konnte nicht geändert werden.") { try engine?.store.update(share) }
         refresh()
+        publish(share)
     }
 
-    func link(_ share: Share) -> String { (publicHost.map { "https://\($0)" } ?? "http://localhost:\(GalleryServer.Configuration().port)") + "/g/\(share.token)" }
+    func link(_ share: Share) -> String { site(of: share)?.link(token: share.token) ?? (publicHost.map { "https://\($0)" } ?? "http://localhost:\(GalleryServer.Configuration().port)") + "/g/\(share.token)" }
 
     func copyInvitation(_ share: Share, for role: GalleryRole = .client) {
         let isEnglish = share.settings.language == .english
@@ -68,8 +73,10 @@ extension AppModel {
     }
 
     func removeGallery(_ share: Share) {
+        let site = site(of: share)
         alert = Alert(title: "Galerie „\(share.title)“ löschen?", text: share.isOffline ? "Die Auswahl des Kunden wird ebenfalls gelöscht." : "Der Link funktioniert dann nicht mehr. Die Auswahl des Kunden wird ebenfalls gelöscht.",
                       action: .init(label: "Galerie löschen", role: .destructive) {
+            if let site { return self.removeFromSite(share, site) }
             self.attempt("Die Galerie konnte nicht gelöscht werden.") { try self.engine?.store.removeShare(share.id) }
             self.refresh()
         })
@@ -126,14 +133,26 @@ struct SharingView: View {
                 HStack {
                     if model.data.shares.contains(where: \.isOffline) { Button("Auswahl einlesen …") { model.importPicks() } }
                     if !model.clientChoice.isEmpty { Button("Gewählte Fotos zeigen") { model.showClientChoice() } }
+                    if model.collection != nil {
+                        Button("Gemeinsamen Link kopieren") { model.copyCollectionLink() }
+                            .help("Führt zu einer Seite mit allen Galerien dieses Projekts auf dem Webserver. Jede Galerie behält ihre PIN. Klicke nach einer neuen Galerie noch einmal darauf.")
+                    }
                     Spacer()
                     Button("Neue Kundengalerie …") { isCreating = true }.buttonStyle(.borderedProminent)
                         .disabled(model.kept.isEmpty && model.selection?.isEmpty ?? true)
                         .help(model.kept.isEmpty ? "Behalte zuerst Fotos in der Auswahl." : "")
                 }
             } header: { Text("Kundengalerien") }
+            SiteSection()
         }
         .formStyle(.grouped)
+        .task {
+            await model.receiveFromSites(checks: true)
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(60))
+                await model.receiveFromSites()
+            }
+        }
         .sheet(isPresented: $isCreating) { GallerySheet() }
     }
 
@@ -151,16 +170,22 @@ private struct GalleryRow: View {
 
     var body: some View {
         let picks = model.data.picks.filter { $0.shareID == share.id && $0.isLiked }.count, activity = model.data.activity[share.id]
+        // On a web server that is not connected any more, only the entry here can go.
+        let isLost = share.siteID != nil && model.site(of: share) == nil, isUnfinished = share.siteID != nil && share.publishedAt == nil
         LabeledContent {
-            if !share.isOffline {
-                if share.settings.guestPIN == nil { Button("Link und PIN kopieren") { model.copyInvitation(share) }.disabled(share.isExpired) } else {
+            if !share.isOffline, !isLost {
+                if share.settings.guestPIN == nil { Button("Link und PIN kopieren") { model.copyInvitation(share) }.disabled(share.isExpired || isUnfinished) } else {
                     Menu("Link und PIN kopieren") {
                         Button("Für den Kunden") { model.copyInvitation(share) }
                         Button("Für Gäste") { model.copyInvitation(share, for: .guest) }
                     }
-                    .fixedSize().disabled(share.isExpired)
+                    .fixedSize().disabled(share.isExpired || isUnfinished)
                 }
-                Button("Ändern …") { isEditing = true }
+                if share.siteID != nil {
+                    Button(isUnfinished ? "Hochladen" : "Aktualisieren") { model.publish(share) }.disabled(model.isBlocked)
+                        .help(isUnfinished ? "Setzt das Hochladen fort." : "Lädt Fotos noch einmal hoch, die du seitdem bearbeitet hast.")
+                }
+                Button("Ändern …") { isEditing = true }.disabled(share.siteID != nil && model.isBlocked)
             }
             Button("Galerie löschen …", systemImage: "trash") { model.removeGallery(share) }.labelStyle(.iconOnly).help("Galerie löschen")
         } label: {
@@ -171,11 +196,13 @@ private struct GalleryRow: View {
                 if let activity, let last = activity.lastVisit {
                     Text("\(activity.visits == 1 ? "1 Besuch" : "\(activity.visits) Besuche"), zuletzt \(last.formatted(date: .abbreviated, time: .shortened))")
                 }
-                if !share.isOffline, !share.isExpired, model.sharing.isOn { Text("Gültig bis \(share.expiresAt.formatted(date: .abbreviated, time: .omitted))") }
+                if !share.isOffline, !share.isExpired, share.siteID != nil || model.sharing.isOn { Text("Gültig bis \(share.expiresAt.formatted(date: .abbreviated, time: .omitted))") }
             }
             .font(.callout).foregroundStyle(.secondary)
             if !share.isOffline {
-                if share.isExpired { Label("Abgelaufen", systemImage: "exclamationmark.triangle") }
+                if isLost { Label("Der Webserver ist nicht mehr verbunden", systemImage: "exclamationmark.triangle") }
+                else if share.isExpired { Label("Abgelaufen", systemImage: "exclamationmark.triangle") }
+                else if share.siteID != nil { if isUnfinished, !model.isWorking { Label("Noch nicht vollständig hochgeladen", systemImage: "exclamationmark.triangle") } }
                 else if !model.sharing.isOn { Label("Nicht erreichbar, weil „Projekt im Browser zeigen“ aus ist", systemImage: "exclamationmark.triangle") }
             }
         }
