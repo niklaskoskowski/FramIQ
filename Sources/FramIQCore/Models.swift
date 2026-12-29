@@ -165,8 +165,10 @@ public struct Person: Codable, Sendable, Hashable, Identifiable {
     public var id: String
     public var name: String?
     public var isHidden: Bool
-    public init(id: String = UUID().uuidString, name: String? = nil, isHidden: Bool = false) {
-        self.id = id; self.name = name; self.isHidden = isHidden
+    /// How strongly this person is retouched, in percent of the setting of a photo. `nil` means 100.
+    public var retouch: Double?
+    public init(id: String = UUID().uuidString, name: String? = nil, isHidden: Bool = false, retouch: Double? = nil) {
+        self.id = id; self.name = name; self.isHidden = isHidden; self.retouch = retouch
     }
 }
 
@@ -186,6 +188,53 @@ public struct PhotoContent: Codable, Sendable, Hashable {
     public var text: String
     public init(photoID: String, modelVersion: String, labels: [String] = [], text: String = "") {
         self.photoID = photoID; self.modelVersion = modelVersion; self.labels = labels; self.text = text
+    }
+}
+
+/// One sentence and keywords for a photo.
+public struct Caption: Codable, Sendable, Hashable {
+    public var photoID: String
+    public var text: String
+    public var keywords: [String]
+    /// `true` once a person wrote or changed it. The app never overwrites these.
+    public var byUser: Bool
+    public init(photoID: String, text: String = "", keywords: [String] = [], byUser: Bool = false) {
+        self.photoID = photoID; self.text = text; self.keywords = keywords; self.byUser = byUser
+    }
+    public var isEmpty: Bool { text.isEmpty && keywords.isEmpty }
+    public func mentions(_ names: [String]) -> Bool {
+        let all = ([text] + keywords).joined(separator: " ")
+        return names.contains { all.localizedCaseInsensitiveContains($0) }
+    }
+}
+
+/// Photos released to a client under a random link, protected by a PIN.
+public struct Share: Codable, Sendable, Hashable, Identifiable {
+    public var id: String
+    /// Unguessable part of the link.
+    public var token: String
+    public var pin: String
+    public var title: String
+    public var photoIDs: [String]
+    public var createdAt: Date
+    public var expiresAt: Date
+    /// Handed over as a folder instead of a link. Never reachable through the server.
+    public var isOffline: Bool
+    public init(id: String = UUID().uuidString, token: String, pin: String, title: String, photoIDs: [String], createdAt: Date = .now, expiresAt: Date, isOffline: Bool = false) {
+        self.id = id; self.token = token; self.pin = pin; self.title = title; self.photoIDs = photoIDs
+        self.createdAt = createdAt; self.expiresAt = expiresAt; self.isOffline = isOffline
+    }
+    public var isExpired: Bool { expiresAt <= .now }
+}
+
+/// What a client chose. Kept apart from the photographer's own decisions and stars.
+public struct ClientPick: Codable, Sendable, Hashable {
+    public var shareID: String
+    public var photoID: String
+    public var isLiked: Bool
+    public var comment: String
+    public init(shareID: String, photoID: String, isLiked: Bool = false, comment: String = "") {
+        self.shareID = shareID; self.photoID = photoID; self.isLiked = isLiked; self.comment = comment
     }
 }
 

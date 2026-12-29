@@ -132,6 +132,7 @@ private struct PersonDetail: View {
     @Environment(AppModel.self) private var model
     let summary: PersonSummary
     @State private var name = ""
+    @State private var retouch = 100.0
     @FocusState private var isNaming: Bool
 
     var body: some View {
@@ -146,6 +147,12 @@ private struct PersonDetail: View {
                         .focused($isNaming)
                         .onSubmit { model.rename(summary.person, to: name) }
                     Spacer()
+                    LabeledContent("Retusche") {
+                        Slider(value: $retouch, in: 0...100) { if !$0 { model.setRetouch(retouch, summary.person) } }.labelsHidden()
+                        Text((retouch / 100).formatted(.percent.precision(.fractionLength(0)))).monospacedDigit().frame(width: 44, alignment: .trailing)
+                    }
+                        .frame(width: 240)
+                        .help("Wie stark die Gesichtsretusche bei dieser Person wirkt")
                     Button("In der Auswahl zeigen") { model.filterCull(by: summary.person) }
                     Menu("Weitere Aktionen", systemImage: "ellipsis") { PersonActions(summary: summary) }
                         .labelStyle(.iconOnly).menuIndicator(.hidden).fixedSize()
@@ -170,8 +177,9 @@ private struct PersonDetail: View {
             }
             .padding(24)
         }
-        .onAppear { name = summary.person.name ?? "" }
+        .onAppear { name = summary.person.name ?? ""; retouch = summary.person.retouch ?? 100 }
         .onChange(of: summary.person.name) { _, new in name = new ?? "" }
+        .onChange(of: summary.person.retouch) { _, new in retouch = new ?? 100 }
         .onChange(of: isNaming) { _, focused in if !focused { model.rename(summary.person, to: name) } }
     }
 }

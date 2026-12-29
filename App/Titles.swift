@@ -65,3 +65,14 @@ extension HueBand {
         }
     }
 }
+
+extension SkinCast {
+    var text: String {
+        switch self {
+        case .pink: "Hauttöne wirken rosa"
+        case .yellow: "Hauttöne wirken zu gelb"
+        case .green: "Hauttöne wirken grünlich"
+        case .blue: "Hauttöne wirken bläulich"
+        }
+    }
+}

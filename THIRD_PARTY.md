@@ -5,6 +5,8 @@ FramIQ itself is MIT licensed. It builds on the work below. This list only conta
 | Project | Used for | License |
 |---|---|---|
 | [GRDB.swift](https://github.com/groue/GRDB.swift) 7.12.1 | SQLite project database | MIT |
+| [Hummingbird](https://github.com/hummingbird-project/hummingbird) 2.30.0 | Web server for phone and client galleries | Apache 2.0 |
+| [SwiftNIO](https://github.com/apple/swift-nio) 2.106.1 and further Swift packages used by Hummingbird | Network connections | Apache 2.0 |
 | [SFace](https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface) (OpenCV Zoo, 2021dec) | Recognizing the same person | Apache 2.0 |
 | [Facet](https://github.com/ncoevoet/facet) | Ideas, start values for grouping, score weights and genre profiles | MIT |
 
@@ -57,6 +59,11 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+## Hummingbird, SwiftNIO and related packages
+
+All are licensed under the Apache License 2.0. The full list, the license text and all notices are in
+[ThirdPartyNotices.txt](App/ThirdPartyNotices.txt), which is also part of the app.
 
 ## SFace
 

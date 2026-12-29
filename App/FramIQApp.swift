@@ -20,7 +20,7 @@ struct FramIQApp: App {
         .handlesExternalEvents(matching: ["*"])
         .commands { AppCommands(model: model) }
 
-        Settings { SettingsView() }
+        Settings { SettingsView().environment(model) }
     }
 }
 
@@ -85,9 +85,12 @@ struct WelcomeView: View {
 }
 
 struct SettingsView: View {
+    @Environment(AppModel.self) private var model
+    @AppStorage("learns") private var learns = true
     @AppStorage("powerMode") private var powerMode = PowerMode.auto
     @AppStorage("checksForUpdates") private var checksForUpdates = true
     @State private var isMeasuring = false
+    @State private var asksForReset = false
     @State private var plan = DevicePlan.stored
 
     var body: some View {
@@ -112,9 +115,26 @@ struct SettingsView: View {
                 }
             }
             .disabled(isMeasuring)
+            Section("Eigener Geschmack") {
+                Toggle("Aus meiner Auswahl und meinen Bearbeitungen lernen", isOn: $learns).help("Bleibt auf diesem Mac")
+                LabeledContent("Auswahl") { Text(model.learned.tasteStatus).multilineTextAlignment(.trailing) }
+                    .help("Eigene Gewichte werden nur benutzt, wenn sie deine Entscheidungen nachweislich besser treffen.")
+                LabeledContent("Stil") { Text(model.learned.styleStatus).multilineTextAlignment(.trailing) }
+                    .help("Gelernt wird aus Fotos, die du als fertig markierst.")
+                HStack {
+                    Button("Stil exportieren …") { model.exportStyle() }.disabled(model.learned.style.examples.isEmpty)
+                    Button("Stil importieren …") { model.importStyle() }
+                    Spacer()
+                    Button("Gelerntes löschen …", role: .destructive) { asksForReset = true }
+                        .disabled(model.learned.style.examples.isEmpty && model.learned.taste.series.isEmpty)
+                }
+            }
+        }
+        .confirmationDialog("Gelernten Geschmack und Stil löschen?", isPresented: $asksForReset) {
+            Button("Gelerntes löschen", role: .destructive) { model.resetLearning() }
         }
         .formStyle(.grouped)
-        .frame(width: 460)
+        .frame(width: 520)
         .fixedSize(horizontal: false, vertical: true)
     }
 }

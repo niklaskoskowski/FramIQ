@@ -1,0 +1,48 @@
+:root { color-scheme: light dark; --text: #1d1d1f; --quiet: #6e6e73; --back: #fff; --field: #f0f0f2; --tint: #0a64d6; --keep: #248a3d; --reject: #d70015; }
+@media (prefers-color-scheme: dark) { :root { --text: #f5f5f7; --quiet: #98989d; --back: #1c1c1e; --field: #2c2c2e; --tint: #3b8cff; --keep: #30d158; --reject: #ff453a; } }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; font: 17px/1.4 -apple-system, system-ui, "Segoe UI", Roboto, sans-serif; color: var(--text); background: var(--back); }
+button, input, textarea, select { font: inherit; color: inherit; }
+button { border: 0; background: none; padding: 0; cursor: pointer; }
+:focus-visible { outline: 3px solid var(--tint); outline-offset: 2px; }
+
+.login { min-height: 100dvh; display: grid; place-content: center; padding: 24px; }
+.login form { display: grid; gap: 16px; width: min(320px, 85vw); }
+.login label { font-size: 22px; font-weight: 600; }
+.login input { padding: 14px; border: 0; border-radius: 12px; background: var(--field); font-size: 22px; letter-spacing: .1em; text-align: center; }
+.primary { padding: 14px 18px; border-radius: 12px; background: var(--tint); color: #fff; font-weight: 600; }
+.error { margin: 0; min-height: 1.4em; color: var(--reject); }
+
+header { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 16px; padding: 12px 16px; background: var(--back); }
+h1 { flex: 1; margin: 0; font-size: 20px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+select { padding: 8px 12px; border: 0; border-radius: 10px; background: var(--field); }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(30vw, 220px), 1fr)); gap: 4px; padding: 0 4px 24px; }
+.cell { position: relative; aspect-ratio: 1; overflow: hidden; background: var(--field); }
+.cell img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.cell.rejected img { opacity: .35; }
+.cell .mark { position: absolute; right: 6px; bottom: 6px; }
+.empty { padding: 20vh 24px; text-align: center; color: var(--quiet); }
+svg { width: 24px; height: 24px; display: block; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+.mark { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; color: #fff; }
+.mark svg { width: 16px; height: 16px; stroke-width: 3; }
+.mark.keep { background: var(--keep); } .mark.reject, .mark.like { background: var(--reject); }
+.mark.like svg { fill: currentColor; }
+
+.viewer { position: fixed; inset: 0; z-index: 2; display: flex; flex-direction: column; background: #000; color: #fff; }
+.viewer .top { display: flex; justify-content: space-between; align-items: center; padding: max(12px, env(safe-area-inset-top)) 16px 12px; }
+.viewer .top span { color: #aeaeb2; font-variant-numeric: tabular-nums; }
+.stage { flex: 1; min-height: 0; position: relative; overflow: hidden; touch-action: pan-y pinch-zoom; }
+.stage img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; user-select: none; -webkit-user-drag: none; }
+.stage img.moving { transition: transform .2s ease-out, opacity .2s; }
+.stage .hint { position: absolute; top: 24px; padding: 8px 16px; border-radius: 10px; font-weight: 600; opacity: 0; }
+.stage .hint.keep { left: 24px; background: var(--keep); } .stage .hint.reject { right: 24px; background: var(--reject); }
+.bar { display: flex; justify-content: center; align-items: center; gap: 12px; padding: 12px 16px max(16px, env(safe-area-inset-bottom)); }
+.bar button { display: grid; place-items: center; min-width: 52px; height: 52px; border-radius: 26px; background: #2c2c2e; }
+.bar .keep[aria-pressed=true] { background: var(--keep); } .bar .reject[aria-pressed=true], .bar .like[aria-pressed=true] { background: var(--reject); }
+.bar .like[aria-pressed=true] svg { fill: currentColor; }
+.stars { display: flex; }
+.bar .stars button { min-width: 34px; height: 52px; border-radius: 0; background: none; color: #8e8e93; }
+.bar .stars button[aria-pressed=true] { color: #ffd60a; } .stars button[aria-pressed=true] svg { fill: currentColor; }
+.bar textarea { flex: 1; max-width: 520px; height: 52px; padding: 14px 16px; border: 0; border-radius: 16px; background: #2c2c2e; color: #fff; resize: none; }
+@media (prefers-reduced-motion: reduce) { .stage img.moving { transition: none; } }

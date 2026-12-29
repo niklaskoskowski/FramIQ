@@ -57,11 +57,11 @@ private struct CullPhoto: View {
     let photo: Photo
     let isComparing: Bool
     @State private var image: CIImage?
-    @State private var mask: CIImage?
+    @State private var aids = RenderAids.none
     /// Real pixels, loaded only while zoomed in.
     @State private var full: CIImage?
 
-    private struct MaskKey: Equatable { var id: String; var isNeeded: Bool }
+    private struct AidsKey: Equatable { var id: String; var needsMask: Bool; var needsFaces: Bool; var strengths: [String: Double] }
     private struct FullKey: Equatable { var id: String; var zoomed: Bool }
 
     var body: some View {
@@ -84,9 +84,11 @@ private struct CullPhoto: View {
                 image = loaded.map { CIImage(cgImage: $0) }
                 await preloadNeighbors()
             }
-            .task(id: MaskKey(id: photo.id, isNeeded: model.edit(photo.id).adjustments.needsMask)) {
-                mask = nil
-                if model.edit(photo.id).adjustments.needsMask { mask = try? await model.engine?.mask(for: photo.id) }
+            .task(id: aidsKey) {
+                aids = .none
+                let adjustments = model.edit(photo.id).adjustments
+                guard adjustments.needsMask || adjustments.needsFaces, let engine = model.engine else { return }
+                if let found = try? await engine.aids(for: photo.id, adjustments, model.data), !Task.isCancelled { aids = found }
             }
             .task(id: FullKey(id: photo.id, zoomed: model.viewport.isZoomed)) {
                 guard model.viewport.isZoomed else { full = nil; return }
@@ -95,10 +97,16 @@ private struct CullPhoto: View {
             .accessibilityLabel(photo.baseName)
     }
 
+    private var aidsKey: AidsKey {
+        let adjustments = model.edit(photo.id).adjustments
+        return AidsKey(id: photo.id, needsMask: adjustments.needsMask, needsFaces: adjustments.needsFaces,
+                       strengths: ProjectEngine.strengths(model.data.faces[photo.id] ?? [], people: model.data.people))
+    }
+
     /// Culling shows the finished look, not the flat file.
     private func styled(_ image: CIImage?) -> CIImage? {
         guard let image, let edit = model.data.edits[photo.id], !edit.adjustments.isNeutral else { return image }
-        return Renderer.render(image, edit.adjustments, mask: mask, applyCrop: false)
+        return Renderer.render(aids.retouched(image, edit.adjustments), edit.adjustments, mask: aids.mask, applyCrop: false)
     }
 
     private func loadFull() async {
@@ -133,12 +141,24 @@ private struct CullInspector: View {
                     }
                     LabeledContent("Sterne") { StarRating(stars: decision.stars) { model.rate($0) } }
                 }
+                let answers = model.data.picks.filter { $0.photoID == photo.id && ($0.isLiked || !$0.comment.isEmpty) }
+                if !answers.isEmpty {
+                    Section("Kundenauswahl") {
+                        ForEach(answers, id: \.shareID) { pick in
+                            LabeledContent(model.data.shares.first { $0.id == pick.shareID }?.title ?? "") {
+                                if pick.isLiked { Image(systemName: "heart.fill").accessibilityLabel("Gewählt") }
+                            }
+                            if !pick.comment.isEmpty { Text(pick.comment).textSelection(.enabled) }
+                        }
+                    }
+                }
+                CaptionSection(photoID: photo.id)
                 if let faces = model.data.faces[photo.id], !faces.isEmpty {
                     Section("Gesichter") { FaceStrip(photoID: photo.id, faces: faces) }
                 }
                 if let scores = model.data.scores[photo.id] {
                     Section("Bewertung") {
-                        score("Gesamt", Scoring.total(scores))
+                        score("Gesamt", Scoring.total(scores, weights: model.learned.weights))
                         score("Schärfe", scores.sharpness)
                         score("Belichtung", scores.exposure)
                         score("Ästhetik", scores.aesthetics)
@@ -172,6 +192,55 @@ private struct CullInspector: View {
         if let aperture = photo.aperture { parts.append("f/\(aperture.formatted())") }
         if let iso = photo.iso { parts.append("ISO \(Int(iso))") }
         return parts.isEmpty ? nil : parts.joined(separator: "  ")
+    }
+}
+
+/// A suggestion counts as such until the user changes or confirms it.
+private struct CaptionSection: View {
+    @Environment(AppModel.self) private var model
+    let photoID: String
+    @State private var text = ""
+    @State private var keywords = ""
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        let caption = model.data.captions[photoID]
+        Section("Bildtext") {
+            if let caption {
+                TextField("Bildtext", text: $text, prompt: Text("Bildtext"), axis: .vertical).labelsHidden().lineLimit(1...6).focused($isFocused)
+                TextField("Stichwörter", text: $keywords, prompt: Text("Stichwörter, mit Komma getrennt"), axis: .vertical).labelsHidden().lineLimit(1...4).focused($isFocused)
+                if !caption.byUser { LabeledContent("Automatischer Vorschlag") { Button("Übernehmen") { save() } } }
+            } else {
+                Button("Bildtext vorschlagen") { model.writeCaptions([photoID]) }.disabled(model.isBlocked)
+                Button("Bildtext selbst schreiben") { model.save(Caption(photoID: photoID, text: model.photo?.baseName ?? "", byUser: true)) }
+            }
+        }
+        .onAppear(perform: load)
+        .onChange(of: caption) { load() }
+        // The photo may change while a field is still being edited.
+        .onChange(of: photoID) { old, _ in store(for: old); load() }
+        .onChange(of: isFocused) { _, focused in
+            model.isSearching = focused
+            if !focused { store(for: photoID) }
+        }
+        .onDisappear { model.isSearching = false }
+    }
+
+    private func load() {
+        let caption = model.data.captions[photoID]
+        text = caption?.text ?? ""
+        keywords = caption?.keywords.joined(separator: ", ") ?? ""
+    }
+
+    /// Only stores what the user changed.
+    private func store(for id: String) {
+        guard let old = model.data.captions[id], (old.text, old.keywords.joined(separator: ", ")) != (text, keywords) else { return }
+        save(id)
+    }
+
+    private func save(_ id: String? = nil) {
+        let words = keywords.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        model.save(Caption(photoID: id ?? photoID, text: text.trimmingCharacters(in: .whitespacesAndNewlines), keywords: words, byUser: true))
     }
 }
 

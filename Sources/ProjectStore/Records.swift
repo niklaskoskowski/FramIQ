@@ -13,6 +13,9 @@ extension Edit: FetchableRecord, PersistableRecord { public static let databaseT
 extension LUTRecord: FetchableRecord, PersistableRecord { public static let databaseTableName = "luts" }
 extension Person: FetchableRecord, PersistableRecord { public static let databaseTableName = "people" }
 extension PhotoContent: FetchableRecord, PersistableRecord { public static let databaseTableName = "contents" }
+extension Caption: FetchableRecord, PersistableRecord { public static let databaseTableName = "captions" }
+extension Share: FetchableRecord, PersistableRecord { public static let databaseTableName = "shares" }
+extension ClientPick: FetchableRecord, PersistableRecord { public static let databaseTableName = "clientPicks" }
 extension ProjectInfo: FetchableRecord, PersistableRecord { public static let databaseTableName = "project" }
 
 /// Numbers that describe a face. Kept apart, so they can be deleted completely.

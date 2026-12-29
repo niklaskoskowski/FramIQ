@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>FramIQ</title>
+<link rel="stylesheet" href="/static/gallery.css">
+<script src="/static/owner.js" defer></script>
+</head>
+<body>
+<main id="login" class="login" hidden>
+  <form>
+    <label for="code">Zugangscode</label>
+    <input id="code" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="12" required>
+    <button class="primary">Fotos ansehen</button>
+    <p class="error" role="alert"></p>
+  </form>
+</main>
+<main id="app" hidden>
+  <header>
+    <h1>Fotos</h1>
+    <select id="filter" aria-label="Filter">
+      <option value="all">Alle Fotos</option>
+      <option value="undecided">Offen</option>
+      <option value="keep">Behalten</option>
+      <option value="reject">Abgelehnt</option>
+    </select>
+  </header>
+  <div id="grid" class="grid"></div>
+  <p id="empty" class="empty" hidden>Keine Fotos</p>
+</main>
+<section id="viewer" class="viewer" hidden aria-label="Foto">
+  <div class="top">
+    <button id="close" aria-label="Schließen"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+    <span id="position"></span>
+  </div>
+  <div class="stage"><img id="photo" alt=""><div class="hint keep">Behalten</div><div class="hint reject">Ablehnen</div></div>
+  <div class="bar">
+    <button class="reject" aria-label="Ablehnen"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    <div class="stars"></div>
+    <button class="keep" aria-label="Behalten"><svg viewBox="0 0 24 24"><path d="M5 13l5 5L19 7"/></svg></button>
+  </div>
+</section>
+</body>
+</html>

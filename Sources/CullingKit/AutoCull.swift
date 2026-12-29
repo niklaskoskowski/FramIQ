@@ -55,8 +55,8 @@ public struct Proposal: Sendable, Hashable, Identifiable {
 
 public enum AutoCull {
     /// Best photo first. Photos without scores come last.
-    public static func ranking(_ ids: [String], scores: [String: Scores]) -> [String] {
-        let totals = Dictionary(uniqueKeysWithValues: ids.map { ($0, scores[$0].map(Scoring.total) ?? -1) })
+    public static func ranking(_ ids: [String], scores: [String: Scores], weights: ScoreWeights? = nil) -> [String] {
+        let totals = Dictionary(uniqueKeysWithValues: ids.map { id in (id, scores[id].map { Scoring.total($0, weights: weights) } ?? -1) })
         return ids.enumerated().sorted {
             (-(totals[$0.element] ?? -1), $0.offset) < (-(totals[$1.element] ?? -1), $1.offset)
         }.map(\.element)
@@ -64,7 +64,7 @@ public enum AutoCull {
 
     /// Dry run. Changes nothing and never touches photos a person already decided on.
     public static func plan(groups: [PhotoGroup], scores: [String: Scores], decisions: [String: Decision],
-                            settings: CullSettings) -> [Proposal] {
+                            settings: CullSettings, weights: ScoreWeights? = nil) -> [Proposal] {
         groups.filter { $0.kind == .burst || $0.kind == .bracket }.flatMap { group -> [Proposal] in
             func isOpen(_ id: String) -> Bool { !(decisions[id]?.byUser ?? false) }
             func proposal(_ id: String, _ verdict: Verdict, _ reason: CullReason) -> Proposal {
@@ -79,16 +79,16 @@ public enum AutoCull {
 
             // Photos the user rejected are out of the race; photos the user kept count toward the minimum.
             let candidates = group.photoIDs.filter { isOpen($0) || decisions[$0]?.verdict == .keep }
-            let ranked = ranking(candidates, scores: scores)
+            let ranked = ranking(candidates, scores: scores, weights: weights)
             guard let best = ranked.first(where: { scores[$0] != nil }), let bestScores = scores[best] else {
                 return candidates.filter(isOpen).map { proposal($0, .undecided, .notAnalyzed) }
             }
-            let bestTotal = Scoring.total(bestScores)
+            let bestTotal = Scoring.total(bestScores, weights: weights)
             var kept = candidates.filter { !isOpen($0) }.count
             return ranked.filter(isOpen).map { id in
                 guard let own = scores[id] else { return proposal(id, .undecided, .notAnalyzed) }
                 let reason: CullReason? = if id == best { .best }
-                    else if bestTotal - Scoring.total(own) <= settings.margin { .closeSecond }
+                    else if bestTotal - Scoring.total(own, weights: weights) <= settings.margin { .closeSecond }
                     else if kept < settings.minimumKept { .minimum }
                     else { nil }
                 if let reason { kept += 1; return proposal(id, .keep, reason) }
@@ -106,10 +106,10 @@ public enum AutoCull {
     }
 
     /// Share of bursts whose user favorite is among the top `k` of the ranking.
-    public static func hitRate(groups: [PhotoGroup], scores: [String: Scores], favorites: Set<String>, top k: Int = 2) -> Double? {
+    public static func hitRate(groups: [PhotoGroup], scores: [String: Scores], favorites: Set<String>, top k: Int = 2, weights: ScoreWeights? = nil) -> Double? {
         let judged = groups.filter { $0.kind == .burst && $0.photoIDs.count > k && !favorites.isDisjoint(with: $0.photoIDs) }
         guard !judged.isEmpty else { return nil }
-        let hits = judged.filter { !favorites.isDisjoint(with: ranking($0.photoIDs, scores: scores).prefix(k)) }
+        let hits = judged.filter { !favorites.isDisjoint(with: ranking($0.photoIDs, scores: scores, weights: weights).prefix(k)) }
         return Double(hits.count) / Double(judged.count)
     }
 }

@@ -62,6 +62,10 @@ struct AppCommands: Commands {
             Button("Licht und Farbe automatisch") { if let id = model.photoID { model.autoCorrect([id]) } }
                 .keyboardShortcut("u").disabled(model.photoID == nil || model.isBlocked)
             Button("Alle behaltenen Fotos automatisch korrigieren") { model.autoCorrect(model.kept) }.disabled(model.kept.isEmpty || model.isBlocked)
+            Button("Alle behaltenen Fotos im eigenen Stil bearbeiten") { model.applyStyle(model.kept) }
+                .disabled(!model.learned.style.isUsable || model.kept.isEmpty || model.isBlocked)
+            Button("Szene an dieses Foto angleichen") { model.matchScene() }.disabled(model.sceneToMatch.isEmpty || model.isBlocked)
+            Button("Bildtexte für behaltene Fotos vorschlagen") { model.writeCaptions(model.kept) }.disabled(model.kept.isEmpty || model.isBlocked)
             Divider()
             Group {
                 Button("Look kopieren") { model.copyLook() }.keyboardShortcut("c", modifiers: [.command, .shift])

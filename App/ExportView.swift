@@ -2,6 +2,20 @@ import Engine
 import SwiftUI
 
 struct ExportView: View {
+    private enum Target: String, CaseIterable { case files = "Dateien", galleries = "Galerien" }
+    @AppStorage("exportTarget") private var target = Target.files
+
+    var body: some View {
+        Group { if target == .files { FileExportView() } else { SharingView() } }
+            .toolbar {
+                ToolbarItem {
+                    Picker("Ausgabe", selection: $target) { ForEach(Target.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented)
+                }
+            }
+    }
+}
+
+private struct FileExportView: View {
     @Environment(AppModel.self) private var model
     @AppStorage("exportSettings") private var stored = Data()
     @State private var settings = ExportSettings()
@@ -54,6 +68,8 @@ struct ExportView: View {
                     Text("Alle").tag(ExportSettings.Metadata.all)
                     Text("Keine").tag(ExportSettings.Metadata.none)
                 }
+                Toggle("Bildtexte und Stichwörter", isOn: Binding { settings.writesCaptions ?? false } set: { settings.writesCaptions = $0 })
+                    .help("Schreibt sie in die Dateien. Vorschläge können Namen erkannter Personen enthalten.")
                 TextField("Wasserzeichen", text: $settings.watermark, prompt: Text("Keines"))
             }
             Section("Zusätzliche Zuschnitte") {

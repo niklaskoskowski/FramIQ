@@ -10,43 +10,61 @@ public enum AutoCorrection {
 
     /// - Parameter faces: the main faces, in the coordinates of the uncropped picture.
     public static func suggest(for image: CIImage, faces: [UnitRect], keeping edit: Adjustments = .neutral) -> Adjustments? {
-        let scale = min(1, 256 / max(image.extent.width, image.extent.height))
-        guard let small = Renderer.cgImage(image.transformed(by: CGAffineTransform(scaleX: scale, y: scale)), space: CGColorSpace(name: CGColorSpace.sRGB)!),
-              let data = small.dataProvider?.data as Data? else { return nil }
-        func pixels(in rect: UnitRect) -> [RGB] {
-            let left = max(0, Int(rect.x * Double(small.width))), right = min(small.width, Int(((rect.x + rect.width) * Double(small.width)).rounded(.up)))
-            let top = max(0, Int(rect.y * Double(small.height))), bottom = min(small.height, Int(((rect.y + rect.height) * Double(small.height)).rounded(.up)))
-            guard left < right, top < bottom else { return [] }
-            return (top..<bottom).flatMap { y in
-                (left..<right).map { x in
-                    let i = y * small.bytesPerRow + x * 4
-                    return ColorMath.decode(RGB(Double(data[i]), Double(data[i + 1]), Double(data[i + 2])) / 255)
-                }
-            }
-        }
-        let all = pixels(in: .full)
-        guard !all.isEmpty else { return nil }
-        // Only the middle of each face, without hair and background.
-        let skin = faces.compactMap { face in
-            mean(pixels(in: UnitRect(x: face.x + face.width * 0.25, y: face.y + face.height * 0.3, width: face.width * 0.5, height: face.height * 0.45)))
-        }
+        guard let colors = Colors(image, faces: faces) else { return nil }
+        return suggest(for: colors, keeping: edit)
+    }
 
+    static func suggest(for colors: Colors, keeping edit: Adjustments) -> Adjustments {
         var result = edit
-        (result.temperature, result.tint) = whiteBalance(all, skin: skin)
+        (result.temperature, result.tint) = whiteBalance(colors.all, skin: colors.skin)
         result.exposure = 0
-        result.exposure = exposure(all, skin: skin, gain: gain(result))
+        result.exposure = exposure(colors.all, skin: colors.skin, gain: gain(result))
+        if result.exposure < 0 { result.exposure = (result.exposure * colors.darkening * 20).rounded() / 20 }
         return result
     }
 
-    private static func gain(_ a: Adjustments) -> RGB { let g = LinearGain(a); return RGB(g.red, g.green, g.blue) }
+    /// Linear colors of a small version of the picture and the average color of each main face.
+    struct Colors: Sendable {
+        let all: [RGB]
+        let skin: [RGB]
+        /// How much a picture may be darkened, 0…1. White areas without detail would only turn gray.
+        let darkening: Double
+
+        init?(_ image: CIImage, faces: [UnitRect]) {
+            let scale = min(1, 256 / max(image.extent.width, image.extent.height))
+            guard let small = Renderer.cgImage(image.transformed(by: CGAffineTransform(scaleX: scale, y: scale)), space: CGColorSpace(name: CGColorSpace.sRGB)!),
+                  let data = small.dataProvider?.data as Data? else { return nil }
+            func pixels(in rect: UnitRect) -> [RGB] {
+                let left = max(0, Int(rect.x * Double(small.width))), right = min(small.width, Int(((rect.x + rect.width) * Double(small.width)).rounded(.up)))
+                let top = max(0, Int(rect.y * Double(small.height))), bottom = min(small.height, Int(((rect.y + rect.height) * Double(small.height)).rounded(.up)))
+                guard left < right, top < bottom else { return [] }
+                return (top..<bottom).flatMap { y in
+                    (left..<right).map { x in
+                        let i = y * small.bytesPerRow + x * 4
+                        return ColorMath.decode(RGB(Double(data[i]), Double(data[i + 1]), Double(data[i + 2])) / 255)
+                    }
+                }
+            }
+            all = pixels(in: .full)
+            guard !all.isEmpty else { return nil }
+            let white = ColorMath.decode(RGB(repeating: 0.985)).x
+            darkening = max(0, 1 - Double(all.count { $0.min() > white }) / Double(all.count) / 0.04)
+            // Only the middle of each face, without hair and background.
+            skin = faces.compactMap { face in
+                AutoCorrection.mean(pixels(in: UnitRect(x: face.x + face.width * 0.25, y: face.y + face.height * 0.3, width: face.width * 0.5, height: face.height * 0.45)))
+            }
+        }
+    }
+
+    static func gain(_ a: Adjustments) -> RGB { let g = LinearGain(a); return RGB(g.red, g.green, g.blue) }
     private static func gain(temperature: Double, tint: Double) -> RGB {
         var a = Adjustments()
         (a.temperature, a.tint) = (temperature, tint)
         return gain(a)
     }
-    private static func mean(_ colors: [RGB]) -> RGB? { colors.isEmpty ? nil : colors.reduce(RGB(), +) / Double(colors.count) }
-    private static func luminance(_ c: RGB) -> Double { simd_dot(c, RGB(0.2126, 0.7152, 0.0722)) }
-    private static func encoded(_ value: Double) -> Double { ColorMath.encode(RGB(repeating: min(max(value, 0), 1))).x }
+    static func mean(_ colors: [RGB]) -> RGB? { colors.isEmpty ? nil : colors.reduce(RGB(), +) / Double(colors.count) }
+    static func luminance(_ c: RGB) -> Double { simd_dot(c, RGB(0.2126, 0.7152, 0.0722)) }
+    static func encoded(_ value: Double) -> Double { ColorMath.encode(RGB(repeating: min(max(value, 0), 1))).x }
 
     static func hue(_ linear: RGB) -> Double {
         let c = ColorMath.encode(ColorMath.clamp(linear)), high = c.max(), range = high - c.min()

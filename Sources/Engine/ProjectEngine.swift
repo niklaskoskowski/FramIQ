@@ -1,4 +1,5 @@
 @_exported import AnalysisKit
+@_exported import CaptionKit
 @_exported import CullingKit
 @_exported import DevelopKit
 @_exported import ExportKit
@@ -7,6 +8,9 @@
 @_exported import PeopleKit
 @_exported import PerformanceKit
 @_exported import ProjectStore
+@_exported import RetouchKit
+@_exported import StyleKit
+@_exported import WebServer
 import CoreImage
 import Foundation
 import ImageIO
@@ -15,6 +19,8 @@ import ImageIO
 public final class ProjectEngine: Sendable {
     public let store: ProjectStore
     public let previews: PreviewStore
+    let faceMaps = FaceMapCache()
+    let finished = FinishedImageCache()
 
     public init(store: ProjectStore) {
         self.store = store
@@ -165,8 +171,8 @@ public final class ProjectEngine: Sendable {
     public struct Opened: Sendable {
         public let developed: DevelopedImage
         public let look: CameraLook?
-        public func render(_ adjustments: Adjustments, lut: PreparedLUT?, mask: CIImage? = nil, applyCrop: Bool = true) -> CIImage {
-            Renderer.render(developed.image, adjustments, look: look, lut: lut, mask: mask, applyCrop: applyCrop)
+        public func render(_ adjustments: Adjustments, lut: PreparedLUT?, aids: RenderAids = .none, applyCrop: Bool = true) -> CIImage {
+            Renderer.render(aids.retouched(developed.image, adjustments), adjustments, look: look, lut: lut, mask: aids.mask, applyCrop: applyCrop)
         }
     }
 
@@ -203,11 +209,8 @@ public final class ProjectEngine: Sendable {
         await JobRunner.run(snapshot.photos.filter { wanted.contains($0.id) }, reason: "Fotos werden korrigiert", limit: JobRunner.backgroundLimit(mode: mode)) { [self] photo in
             autoreleasepool {
                 var edit = snapshot.edits[photo.id] ?? Edit(photoID: photo.id)
-                // A camera JPEG looks like its preview. A RAW has to be developed, because it looks different.
-                let image = photo.rawPath == nil ? previews.load(photo.id, .preview).map { CIImage(cgImage: $0) }
-                    : snapshot.sources[photo.sourceID].flatMap { try? open(photo, source: $0, longEdge: 512).developed.image }
                 let faces = (snapshot.faces[photo.id] ?? []).filter(\.isMain).map(\.rect)
-                if let image, let suggestion = AutoCorrection.suggest(for: image, faces: faces, keeping: edit.adjustments) {
+                if let image = unedited(photo, snapshot), let suggestion = AutoCorrection.suggest(for: image, faces: faces, keeping: edit.adjustments) {
                     edit.adjustments = suggestion
                     edits.append(edit)
                 }
@@ -215,6 +218,12 @@ public final class ProjectEngine: Sendable {
             progress(done.increment())
         }
         return edits.values
+    }
+
+    /// Small picture of the photo before any edit. A camera JPEG looks like its preview, a RAW has to be developed.
+    func unedited(_ photo: Photo, _ snapshot: ProjectStore.Snapshot) -> CIImage? {
+        photo.rawPath == nil ? previews.load(photo.id, .preview).map { CIImage(cgImage: $0) }
+            : snapshot.sources[photo.sourceID].flatMap { try? open(photo, source: $0, longEdge: 512).developed.image }
     }
 
     public func importLUT(_ file: URL, input: LUTInput) throws -> LUTRecord {
@@ -241,21 +250,22 @@ public final class ProjectEngine: Sendable {
         await JobRunner.run(items, reason: "Fotos werden exportiert", limit: JobRunner.backgroundLimit(mode: mode)) { [self] item in
             do {
                 let photo = item.photo, adjustments = snapshot.edits[photo.id]?.adjustments ?? .neutral
-                let mask = adjustments.needsMask ? try await self.mask(for: photo.id) : nil
+                let aids = try await aids(for: photo.id, adjustments, snapshot)
+                let caption = settings.writesCaptions == true ? snapshot.captions[photo.id] : nil
                 try autoreleasepool {
                     guard let source = snapshot.sources[photo.sourceID] else { throw DevelopError.unsupported }
                     let lut = adjustments.lutID.flatMap { luts[$0] }
                     let opened = try open(photo, source: source, flat: lut.map { $0.input != .rec709 } ?? false)
                     let original = source.url.appending(path: photo.primaryPath)
                     let name = settings.name(for: photo, number: item.number)
-                    try Exporter.write(opened.render(adjustments, lut: lut, mask: mask), original: original, name: name, to: folder, settings: settings)
+                    try Exporter.write(opened.render(adjustments, lut: lut, aids: aids), original: original, name: name, to: folder, settings: settings, caption: caption)
                     let size = opened.developed.image.extent
                     for crop in settings.socialCrops {
                         var framed = adjustments
                         framed.crop = crop.rect(width: Int(size.width), height: Int(size.height), focusX: snapshot.scores[photo.id]?.focusX ?? 0.5,
                                                 focusY: snapshot.scores[photo.id]?.focusY ?? 0.5, within: adjustments.crop)
-                        try Exporter.write(opened.render(framed, lut: lut, mask: mask), original: original,
-                                           name: name + "_" + crop.rawValue.replacing(":", with: "x"), to: folder, settings: settings)
+                        try Exporter.write(opened.render(framed, lut: lut, aids: aids), original: original,
+                                           name: name + "_" + crop.rawValue.replacing(":", with: "x"), to: folder, settings: settings, caption: caption)
                     }
                 }
             } catch { failures.append(ExportFailure(photoID: item.photo.id, message: error.localizedDescription)) }

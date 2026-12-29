@@ -12,7 +12,8 @@ struct EditView: View {
     var body: some View {
         @Bindable var model = model
         VStack(spacing: 0) {
-            PhotoCanvas(image: session.output, pixelWidth: Double(model.photo?.width ?? 0), viewport: $model.viewport)
+            PhotoCanvas(image: session.output, pixelWidth: Double(model.photo?.width ?? 0), viewport: $model.viewport,
+                        spots: session.isPickingSpots ? session.draft.spots : [], onPick: session.isPickingSpots ? { session.pick($0, model) } : nil)
                 .overlay {
                     if let error = session.error { ContentUnavailableView(error, systemImage: "exclamationmark.triangle") }
                     else if session.isLoading { ProgressView() }
@@ -36,6 +37,7 @@ struct EditView: View {
                     Button("Look kopieren") { model.copyLook() }
                     Button("Look einfügen") { model.pasteLook() }.disabled(model.copiedLook == nil)
                     Button("Auf ganze Gruppe anwenden") { model.applyLookToGroup() }
+                    Button("Szene an dieses Foto angleichen") { model.matchScene() }.disabled(model.sceneToMatch.isEmpty || model.isBlocked)
                 } label: {
                     Label("Look übertragen", systemImage: "square.on.square").accessibilityLabel("Look übertragen")
                 }
@@ -66,10 +68,18 @@ final class EditSession {
     private(set) var opened: ProjectEngine.Opened?
     /// Set when the photo has no clear subject.
     private(set) var hasNoSubject = false
+    private(set) var cast: SkinCast?
+    /// While picking, the whole photo is shown without crop and rotation.
+    var isPickingSpots = false { didSet { render() } }
+    /// Share of the long edge.
+    var spotRadius = 0.006
+    private(set) var isSearchingSpots = false
     var showsOriginal = false { didSet { render() } }
     @ObservationIgnored private var photoID: String?
     @ObservationIgnored private var lut: (id: String, prepared: PreparedLUT)?
-    @ObservationIgnored private var mask: CIImage?
+    @ObservationIgnored private var aids = RenderAids.none
+    @ObservationIgnored private var faces: [Face] = []
+    @ObservationIgnored private var faceTask: Task<Void, Never>?
     @ObservationIgnored private var maskTask: Task<Void, Never>?
     @ObservationIgnored private var histogramTask: Task<Void, Never>?
 
@@ -83,7 +93,11 @@ final class EditSession {
         if photoID != photo.id {
             output = nil; opened = nil; histogram = nil
             maskTask?.cancel()
-            mask = nil; maskTask = nil; hasNoSubject = false
+            faceTask?.cancel()
+            aids = .none; maskTask = nil; faceTask = nil; hasNoSubject = false; cast = nil
+            isPickingSpots = false
+            faces = model.data.faces[photo.id] ?? []
+            if let height = faces.filter(\.isMain).map(\.rect.height).max() { spotRadius = min(max(height * 0.02, 0.002), 0.02) }
         }
         photoID = photo.id
         error = nil
@@ -120,6 +134,7 @@ final class EditSession {
 
     private func prepare(_ model: AppModel) {
         prepareMask(model)
+        prepareFaces(model)
 
         guard let id = draft.lutID, let record = model.data.luts.first(where: { $0.id == id }) else { lut = nil; return }
         if lut?.id != id { lut = (try? model.engine?.cube(for: record)).map { (id, PreparedLUT($0, input: record.input)) } }
@@ -131,22 +146,70 @@ final class EditSession {
         maskTask = Task {
             let found = try? await engine.mask(for: photoID)
             guard !Task.isCancelled else { return }
-            mask = found
+            aids.mask = found
             hasNoSubject = found == nil
             render()
         }
     }
 
+    private func prepareFaces(_ model: AppModel) {
+        aids.strengths = ProjectEngine.strengths(faces, people: model.data.people)
+        guard draft.needsFaces, faceTask == nil, let photoID, let engine = model.engine else { return }
+        faceTask = Task { [faces] in
+            let map = await engine.faceMap(for: photoID, faces: faces)
+            guard !Task.isCancelled else { return }
+            aids.faces = map
+            render()
+        }
+    }
+
+    var hasFaces: Bool { faces.contains(where: \.isMain) }
+
+    /// A click covers a spot, a click on a covered spot brings it back.
+    func pick(_ point: CGPoint, _ model: AppModel) {
+        guard let photoID, let photo = model.photo, let engine = model.engine else { return }
+        let long = Double(max(photo.width, photo.height)), scaleX = Double(photo.width) / long, scaleY = Double(photo.height) / long
+        if let index = draft.spots.firstIndex(where: { hypot(($0.x - point.x) * scaleX, ($0.y - point.y) * scaleY) < $0.radius * 1.2 }) {
+            change(model) { $0.spots.remove(at: index) }
+        } else if let spot = engine.spot(in: photoID, x: point.x, y: point.y, radius: spotRadius) {
+            change(model) { $0.spots.append(spot) }
+        } else { NSSound.beep(); return }
+        commit("Flecken", model)
+    }
+
+    func searchSpots(_ model: AppModel) {
+        guard let photoID, let engine = model.engine else { return }
+        isSearchingSpots = true
+        Task { [faces] in
+            let found = await engine.suggestSpots(for: photoID, faces: faces)
+            isSearchingSpots = false
+            guard self.photoID == photoID else { return }
+            let new = found.filter { spot in !draft.spots.contains { hypot($0.x - spot.x, $0.y - spot.y) < $0.radius + spot.radius } }
+            guard !new.isEmpty else { model.alert = .init(title: "Keine Flecken gefunden."); return }
+            change(model) { $0.spots += new }
+            commit("Flecken", model)
+            isPickingSpots = true
+        }
+    }
+
     private func render() {
         guard let opened else { return }
-        let image = opened.render(showsOriginal ? .neutral : draft, lut: showsOriginal ? nil : lut?.prepared, mask: mask)
+        var shown = showsOriginal ? .neutral : draft
+        if isPickingSpots { shown.crop = .full; shown.straighten = 0 }
+        let settings = shown, lut = showsOriginal ? nil : lut?.prepared, aids = aids, faces = faces.filter(\.isMain).map(\.rect)
+        let image = opened.render(shown, lut: lut, aids: aids)
         output = image
         histogramTask?.cancel()
         histogramTask = Task {
             try? await Task.sleep(for: .milliseconds(80))
             guard !Task.isCancelled else { return }
-            let result = await Task.detached(priority: .utility) { Histogram(image) }.value
-            if !Task.isCancelled { histogram = result }
+            let result = await Task.detached(priority: .utility) {
+                // Faces are known by their place in the uncropped photo.
+                var framed = settings
+                framed.crop = .full; framed.straighten = 0
+                return (Histogram(image), faces.isEmpty ? nil : SkinCast.detect(in: opened.render(framed, lut: lut), faces: faces))
+            }.value
+            if !Task.isCancelled { (histogram, cast) = result }
         }
     }
 
@@ -154,7 +217,7 @@ final class EditSession {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "Mein Look.cube"
         panel.allowedContentTypes = [UTType(filenameExtension: "cube") ?? .data]
-        panel.message = "Zuschnitt, Motiv, Vignette und Körnung passen nicht in eine LUT."
+        panel.message = "Zuschnitt, Retusche, Motiv, Vignette und Körnung passen nicht in eine LUT."
         guard panel.runModal() == .OK, let url = panel.url else { return }
         var cube: ColorCube?
         if let id = draft.lutID, let record = model.data.luts.first(where: { $0.id == id }), record.input == .rec709 { cube = try? model.engine?.cube(for: record) }
@@ -178,6 +241,9 @@ private struct EditInspector: View {
                 Button("Licht und Farbe automatisch") { if let id = model.photoID { model.autoCorrect([id]) } }
                     .disabled(model.isBlocked)
                     .help("Setzt Belichtung und Weißabgleich. Hauttöne haben Vorrang.")
+                if model.learned.style.isUsable {
+                    Button("Im eigenen Stil bearbeiten") { if let id = model.photoID { model.applyStyle([id]) } }.disabled(model.isBlocked)
+                }
                 slider("Belichtung", \.exposure, in: -4...4, digits: 2)
                 slider("Kontrast", \.contrast)
                 slider("Lichter", \.highlights)
@@ -190,6 +256,9 @@ private struct EditInspector: View {
                 }
             }
             Section("Farbe") {
+                if let cast = session.cast {
+                    Label(cast.text, systemImage: "exclamationmark.triangle").help("Passe Temperatur oder Tönung an. Farbiges Licht kann auch gewollt sein.")
+                }
                 slider("Temperatur", \.temperature)
                 slider("Tönung", \.tint)
                 slider("Sättigung", \.saturation)
@@ -198,6 +267,23 @@ private struct EditInspector: View {
                     slider("Farbton", \.bands[band.rawValue].hue)
                     slider("Sättigung", \.bands[band.rawValue].saturation)
                     slider("Helligkeit", \.bands[band.rawValue].luminance)
+                }
+            }
+            Section("Retusche") {
+                if session.hasFaces {
+                    slider("Haut glätten", \.skinSmoothing, in: 0...100)
+                    slider("Augen aufhellen", \.eyeBrightness, in: 0...100)
+                    slider("Zähne aufhellen", \.teethWhitening, in: 0...100)
+                    Button(session.isSearchingSpots ? "Flecken werden gesucht …" : "Flecken im Gesicht suchen") { session.searchSpots(model) }.disabled(session.isSearchingSpots)
+                }
+                @Bindable var session = session
+                Toggle("Flecken anklicken", isOn: $session.isPickingSpots)
+                    .help("Ein Klick verdeckt einen Fleck, ein Klick auf einen Kreis nimmt ihn wieder zurück.")
+                if session.isPickingSpots { LabeledContent("Größe") { Slider(value: $session.spotRadius, in: 0.002...0.03).labelsHidden() } }
+                if !session.draft.spots.isEmpty {
+                    LabeledContent(session.draft.spots.count == 1 ? "1 Fleck verdeckt" : "\(session.draft.spots.count) Flecken verdeckt") {
+                        Button("Zurücknehmen") { session.change(model) { $0.spots = [] }; session.commit("Flecken", model) }
+                    }
                 }
             }
             Section("Motiv und Hintergrund") {
@@ -221,6 +307,8 @@ private struct EditInspector: View {
                     ForEach(LUTInput.allCases) { input in Button("Für \(input.title) …") { model.importLUT(input: input) } }
                 }
                 .help("Wähle, wofür die LUT gemacht wurde. Sonst stimmen die Farben nicht.")
+                Button("Farben von einem Bild übernehmen …") { model.importReference() }
+                    .help("Erstellt eine LUT, die dieses Foto an die Farbstimmung eines anderen Bilds angleicht.")
                 Button("Look als LUT sichern …") { session.saveLUT(model) }.disabled(session.draft.isNeutral)
             }
             Section("Zuschnitt") {

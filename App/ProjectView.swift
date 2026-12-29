@@ -73,7 +73,7 @@ struct GroupSidebar: View {
                     }
                     Spacer()
                     Picker("Filter", selection: $model.filter) {
-                        ForEach(AppModel.Filter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                        ForEach(AppModel.Filter.allCases.filter { $0 != .picked || !model.clientChoice.isEmpty || model.filter == .picked }, id: \.self) { Text($0.rawValue).tag($0) }
                     }
                 }
                 .labelsHidden()

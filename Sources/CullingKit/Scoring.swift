@@ -21,6 +21,16 @@ public enum Scoring {
         return sum / weight
     }
 
+    /// The same score with weights learned from the user's own choices.
+    public static func total(_ s: Scores, weights: ScoreWeights?) -> Double {
+        guard let weights else { return total(s) }
+        let values = ScoreWeights.values(of: s)
+        let used = weights.values.indices.filter { values[$0] != nil }
+        let sum = used.reduce(0) { $0 + weights.values[$1] }
+        guard sum > 0 else { return total(s) }
+        return used.reduce(0) { $0 + weights.values[$1] * values[$1]! } / sum
+    }
+
     private static func mean(_ values: [Double?]) -> Double {
         values.reduce(0) { $0 + ($1 ?? unknown) } / Double(values.count)
     }
@@ -37,5 +47,26 @@ public enum Scoring {
         let known = values.compactMap(\.self)
         guard let worst = known.min(), known.count == values.count else { return nil }
         return (worst + known.reduce(0, +) / Double(known.count)) / 2
+    }
+}
+
+/// How much each measurement counts. Never negative, sum 1.
+public struct ScoreWeights: Codable, Sendable, Hashable {
+    /// Aesthetics, sharpness, exposure, face quality, open eyes.
+    public var values: [Double]
+    public static let count = 5
+    /// What the standard formula amounts to for photos with faces.
+    public static let standard = ScoreWeights([0.35, 0.30, 0.10, 0.10, 0.15])
+
+    public init(_ values: [Double]) {
+        let positive = values.map { max($0, 0) }, sum = positive.reduce(0, +)
+        self.values = sum > 0 ? positive.map { $0 / sum } : Self.standard.values
+    }
+
+    /// `nil` where a value does not apply: photos without main faces have no face values.
+    public static func values(of s: Scores) -> [Double?] {
+        let unknown = Scoring.unknown
+        return [s.aesthetics ?? unknown, s.sharpness ?? unknown, s.exposure ?? unknown]
+            + (s.mainFaceCount > 0 ? [s.faceQuality ?? unknown, s.eyesOpen ?? unknown] : [nil, nil])
     }
 }

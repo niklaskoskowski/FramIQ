@@ -239,3 +239,55 @@ struct MaskTests {
         #expect(try JSONDecoder().decode(Adjustments.self, from: JSONEncoder().encode(old)) == old)
     }
 }
+
+struct SceneTests {
+    private func item(_ id: String, camera: String = "A", temperature: Double, exposure: Double = 0, edit: Adjustments = .neutral) -> SceneMatching.Item {
+        var neutral = Adjustments(); neutral.temperature = temperature; neutral.exposure = exposure
+        return SceneMatching.Item(photoID: id, camera: camera, edit: edit, neutral: neutral)
+    }
+
+    @Test func carriesTheLookAndEvensTheDifferences() throws {
+        var look = Adjustments(); look.contrast = 25; look.temperature = 10; look.exposure = 0.3
+        var own = Adjustments(); own.crop = UnitRect(x: 0.1, y: 0, width: 0.5, height: 1); own.spots = [RetouchSpot(x: 0.5, y: 0.5, radius: 0.01, sourceX: 0.6, sourceY: 0.5)]
+        let reference = item("r", temperature: 0, edit: look)
+        let result = SceneMatching.match([item("same", temperature: 0, edit: own), item("cold", camera: "B", temperature: 20, exposure: 0.5)], to: reference)
+        let same = try #require(result["same"]), cold = try #require(result["cold"])
+        #expect(same.contrast == 25 && same.temperature == 10 && same.exposure == 0.3 && same.crop == own.crop && same.spots == own.spots)
+        #expect(cold.temperature == 30 && cold.exposure == 0.8 && cold.contrast == 25)
+    }
+
+    @Test func oneOutlierDoesNotPullACamera() throws {
+        let others = [item("a", temperature: 0), item("b", temperature: 2), item("c", temperature: -2), item("odd", temperature: 40)]
+        let result = SceneMatching.match(others, to: item("r", temperature: 0))
+        #expect(abs(try #require(result["odd"]).temperature) <= 20)
+    }
+
+    @Test func whiteWithoutDetailStaysWhite() throws {
+        let white = solid(1, 1, 1), bright = solid(0.8, 0.8, 0.8)
+        let mixed = bright.composited(over: white.transformed(by: CGAffineTransform(translationX: 30, y: 0)))
+        #expect(try #require(AutoCorrection.suggest(for: bright, faces: [])).exposure < 0)
+        #expect(try #require(AutoCorrection.suggest(for: mixed, faces: [])).exposure == 0)
+    }
+
+    @Test func reportsCastsOnFacesOnly() {
+        let face = [UnitRect(x: 0, y: 0, width: 1, height: 1)]
+        #expect(SkinCast.detect(in: solid(0.8, 0.6, 0.5), faces: face) == nil)
+        #expect(SkinCast.detect(in: solid(0.35, 0.24, 0.18), faces: face) == nil)
+        #expect(SkinCast.detect(in: solid(0.6, 0.75, 0.5), faces: face) == .green)
+        #expect(SkinCast.detect(in: solid(0.5, 0.55, 0.8), faces: face) == .blue)
+        #expect(SkinCast.detect(in: solid(0.6, 0.75, 0.5), faces: []) == nil)
+        #expect(SkinCast.detect(in: solid(0.6, 0.6, 0.6), faces: face) == nil)
+    }
+
+    @Test func referenceLookTakesOverTheMood() throws {
+        func stripes(_ a: CIImage, _ b: CIImage) -> CIImage { a.composited(over: b.transformed(by: CGAffineTransform(translationX: 60, y: 0))) }
+        let image = stripes(solid(0.3, 0.3, 0.3), solid(0.7, 0.7, 0.7)), warm = stripes(solid(0.35, 0.25, 0.15), solid(0.85, 0.7, 0.5))
+        let cube = try #require(ReferenceLook.cube(from: image, to: warm))
+        let middle = cube.sample(RGB(0.5, 0.5, 0.5))
+        #expect(isClose(middle, RGB(0.6, 0.475, 0.325), 0.03))
+        let same = try #require(ReferenceLook.cube(from: warm, to: warm))
+        #expect(isClose(same.sample(RGB(0.5, 0.4, 0.3)), RGB(0.5, 0.4, 0.3), 0.01))
+        let root = ReferenceLook.squareRoot(simd_double3x3(diagonal: RGB(4, 9, 0.25)))
+        #expect(isClose(RGB(root[0][0], root[1][1], root[2][2]), RGB(2, 3, 0.5), 1e-6))
+    }
+}

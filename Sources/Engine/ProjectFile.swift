@@ -24,6 +24,7 @@ public struct ProjectFile: Codable, Sendable {
         public var photo: Photo
         public var decision: Decision?
         public var edit: Edit?
+        public var caption: Caption?
     }
     public struct LUT: Codable, Sendable {
         public var record: LUTRecord
@@ -85,6 +86,7 @@ extension ProjectFile {
             UUID(uuidString: item.photo.id) != nil && folderIDs.contains(item.photo.sourceID)
                 && [item.photo.rawPath, item.photo.jpegPath].compactMap(\.self).allSatisfy(isInside) && !item.photo.primaryPath.isEmpty
                 && item.decision.map { $0.photoID == item.photo.id } ?? true && item.edit.map { $0.photoID == item.photo.id } ?? true
+                && item.caption.map { $0.photoID == item.photo.id } ?? true
         }
     }
 }
@@ -95,12 +97,17 @@ extension ProjectEngine {
         var info = snapshot.info
         info.recognizesPeople = false
         info.filePath = nil
+        let names = snapshot.people.values.compactMap(\.name)
+        /// Captions that mention someone stay in the project, because this file never contains names.
+        func caption(_ id: String) -> Caption? {
+            snapshot.captions[id].flatMap { $0.mentions(names) ? nil : $0 }
+        }
         return ProjectFile(
             name: store.url.deletingPathExtension().lastPathComponent, savedAt: .now, projectPath: store.url.path, info: info,
             folders: snapshot.sources.values.sorted { $0.path < $1.path }.map {
                 .init(id: $0.id, path: $0.path, relativePath: Self.relativePath(from: url.deletingLastPathComponent(), to: $0.url))
             },
-            photos: snapshot.photos.map { .init(photo: $0, decision: snapshot.decisions[$0.id], edit: snapshot.edits[$0.id]) },
+            photos: snapshot.photos.map { .init(photo: $0, decision: snapshot.decisions[$0.id], edit: snapshot.edits[$0.id], caption: caption($0.id)) },
             luts: snapshot.luts.compactMap { record in
                 (try? String(contentsOf: store.lutsURL.appending(path: record.fileName), encoding: .utf8)).map { .init(record: record, cube: $0) }
             })
@@ -136,6 +143,7 @@ extension ProjectEngine {
         }
         try store.restore(info: info, sources: sources, photos: file.photos.map(\.photo), decisions: file.photos.compactMap(\.decision),
                           edits: file.photos.compactMap(\.edit), luts: luts)
+        try store.save(file.photos.compactMap(\.caption))
         return ProjectEngine(store: store)
     }
 

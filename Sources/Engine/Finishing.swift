@@ -1,0 +1,154 @@
+import CoreImage
+import Foundation
+
+/// What has to be found in a photo before some adjustments can be applied.
+public struct RenderAids: Sendable {
+    public var mask: CIImage?
+    public var faces: FaceMap?
+    /// Percent per face.
+    public var strengths: [String: Double]
+    public init(mask: CIImage? = nil, faces: FaceMap? = nil, strengths: [String: Double] = [:]) { self.mask = mask; self.faces = faces; self.strengths = strengths }
+    public static let none = RenderAids()
+    public func retouched(_ image: CIImage, _ a: Adjustments) -> CIImage { Retoucher.apply(to: image, a, map: faces, strengths: strengths) }
+}
+
+actor FaceMapCache {
+    private var known: [(id: String, map: FaceMap)] = []
+    func map(for id: String) -> FaceMap? { known.first { $0.id == id }?.map }
+    /// Only the latest ones: a map holds several masks.
+    func keep(_ map: FaceMap, for id: String) { known.removeAll { $0.id == id }; known.append((id, map)); if known.count > 12 { known.removeFirst() } }
+}
+
+/// Finished JPEGs for the browser, so scrolling back does not compute them again.
+final class FinishedImageCache: @unchecked Sendable {
+    // `NSCache` is safe to use from several threads.
+    private let cache = NSCache<NSString, NSData>()
+    init() { cache.totalCostLimit = 150_000_000 }
+    func data(for key: String) -> Data? { cache.object(forKey: key as NSString) as Data? }
+    func keep(_ data: Data, for key: String) { cache.setObject(data as NSData, forKey: key as NSString, cost: data.count) }
+}
+
+extension ProjectEngine {
+    /// Skin, eyes and teeth in a photo.
+    public func faceMap(for photoID: String, faces: [Face]) async -> FaceMap {
+        if let known = await faceMaps.map(for: photoID) { return known }
+        guard let preview = previews.load(photoID, .preview) else { return FaceMap(parts: []) }
+        let map = await FaceMap.create(for: preview, faces: faces)
+        await faceMaps.keep(map, for: photoID)
+        return map
+    }
+
+    public func aids(for photoID: String, _ a: Adjustments, _ snapshot: ProjectStore.Snapshot) async throws -> RenderAids {
+        let faces = snapshot.faces[photoID] ?? []
+        return RenderAids(mask: a.needsMask ? try await mask(for: photoID) : nil, faces: a.needsFaces ? await faceMap(for: photoID, faces: faces) : nil,
+                          strengths: Self.strengths(faces, people: snapshot.people))
+    }
+
+    /// How strongly each face is retouched, as set for the person.
+    public static func strengths(_ faces: [Face], people: [String: Person]) -> [String: Double] {
+        Dictionary(faces.compactMap { face in face.personID.flatMap { people[$0]?.retouch }.map { (face.id, $0) } }, uniquingKeysWith: { first, _ in first })
+    }
+
+    /// Blemishes that could be covered. The user decides which ones.
+    public func suggestSpots(for photoID: String, faces: [Face]) async -> [RetouchSpot] {
+        let map = await faceMap(for: photoID, faces: faces)
+        guard !map.parts.isEmpty, let preview = previews.load(photoID, .preview), let pixels = PixelGrid(preview) else { return [] }
+        return SpotFinder.suggest(in: pixels, map: map)
+    }
+
+    public func spot(in photoID: String, x: Double, y: Double, radius: Double) -> RetouchSpot? {
+        previews.load(photoID, .preview).flatMap { PixelGrid($0) }.flatMap { SpotFinder.spot(x: x, y: y, radius: radius, in: $0) }
+    }
+
+    // MARK: Scenes
+
+    /// Photos taken in the same scene, without exposure brackets, whose differences are intended.
+    public static func scene(of photoID: String, in snapshot: ProjectStore.Snapshot) -> [String] {
+        let brackets = Set(snapshot.groups.filter { $0.kind == .bracket }.flatMap(\.photoIDs))
+        return (snapshot.groups.first { $0.kind == .scene && $0.photoIDs.contains(photoID) }?.photoIDs ?? []).filter { $0 != photoID && !brackets.contains($0) }
+    }
+
+    /// Brings photos to the look of one photo. Each gets the exposure and white balance it needs for that.
+    public func matchScene(_ photoIDs: [String], to referenceID: String, mode: PowerMode, progress: @escaping @Sendable (Int) -> Void = { _ in }) async throws -> [Edit] {
+        let snapshot = try store.snapshot(), wanted = Set(photoIDs + [referenceID])
+        let items = Collector<(id: String, item: SceneMatching.Item)>(), done = Counter(0)
+        await JobRunner.run(snapshot.photos.filter { wanted.contains($0.id) }, reason: "Fotos werden angeglichen", limit: JobRunner.backgroundLimit(mode: mode)) { [self] photo in
+            autoreleasepool {
+                let faces = (snapshot.faces[photo.id] ?? []).filter(\.isMain).map(\.rect), edit = snapshot.edits[photo.id]?.adjustments ?? .neutral
+                if let image = unedited(photo, snapshot), let item = SceneMatching.Item(photoID: photo.id, camera: photo.cameraModel, edit: edit, image: image, faces: faces) {
+                    items.append((photo.id, item))
+                }
+            }
+            progress(done.increment())
+        }
+        guard let reference = items.values.first(where: { $0.id == referenceID })?.item else { throw DevelopError.unsupported }
+        let matched = SceneMatching.match(items.values.filter { $0.id != referenceID }.map(\.item), to: reference)
+        return matched.map { id, adjustments in
+            var edit = snapshot.edits[id] ?? Edit(photoID: id)
+            edit.adjustments = adjustments
+            return edit
+        }
+    }
+
+    /// Turns the color mood of any picture into a LUT that fits this photo.
+    public func importReference(_ file: URL, for photoID: String) throws -> LUTRecord {
+        let snapshot = try store.snapshot()
+        guard let photo = snapshot.photos.first(where: { $0.id == photoID }), let image = unedited(photo, snapshot),
+              let reference = EmbeddedPreview.load(file, maxPixel: 512), let cube = ReferenceLook.cube(from: image, to: CIImage(cgImage: reference)) else { throw DevelopError.unsupported }
+        let name = file.deletingPathExtension().lastPathComponent
+        let record = LUTRecord(name: name, fileName: "\(UUID().uuidString).cube", input: .rec709)
+        try cube.text(title: name.filter { $0 != "\"" && !$0.isNewline }).write(to: store.lutsURL.appending(path: record.fileName), atomically: true, encoding: .utf8)
+        try store.add(record)
+        return record
+    }
+
+    // MARK: Captions
+
+    /// Writes captions for photos that have none, or none of the user's own.
+    public func writeCaptions(_ photoIDs: [String], progress: @escaping @Sendable (Int) -> Void = { _ in }) async throws {
+        let snapshot = try store.snapshot()
+        for (index, id) in photoIDs.enumerated() {
+            try Task.checkCancellation()
+            if snapshot.captions[id]?.byUser != true {
+                let faces = (snapshot.faces[id] ?? []).filter(\.isMain), content = snapshot.contents[id]
+                var names: [String] = []
+                for face in faces { if let name = face.personID.flatMap({ snapshot.people[$0]?.name }), !names.contains(name) { names.append(name) } }
+                let facts = CaptionFacts(labels: content?.labels ?? [], text: content?.text ?? "", names: names, faceCount: faces.count, location: snapshot.info.location)
+                try store.save([await CaptionWriter.write(for: CaptionWriter.seesPhotos ? previews.load(id, .preview) : nil, photoID: id, facts: facts)])
+            }
+            progress(index + 1)
+        }
+    }
+
+    /// Deletes all face data, and suggested captions that mention someone.
+    public func deletePeople() throws {
+        let snapshot = try store.snapshot(), names = snapshot.people.values.compactMap(\.name)
+        try store.save(snapshot.captions.values.filter { !$0.byUser && $0.mentions(names) }.map { Caption(photoID: $0.photoID, text: "") })
+        try store.deletePeople()
+    }
+
+    // MARK: Finished pictures
+
+    /// A reduced JPEG with all edits and without any metadata, for browsers and offline galleries.
+    public func finishedJPEG(_ photoID: String, longEdge: Int, snapshot given: ProjectStore.Snapshot? = nil) async throws -> Data? {
+        let snapshot = try given ?? store.snapshot(), a = snapshot.edits[photoID]?.adjustments ?? .neutral
+        let strengths = Self.strengths(snapshot.faces[photoID] ?? [], people: snapshot.people)
+        let key = "\(photoID)-\(longEdge)-\(a.hashValue)-\(strengths.hashValue)"
+        if let known = finished.data(for: key) { return known }
+        guard let preview = previews.load(photoID, .preview) else { return nil }
+        let aids = try await aids(for: photoID, a, snapshot)
+        let lut = try a.lutID.flatMap { id in snapshot.luts.first { $0.id == id } }.map { PreparedLUT(try cube(for: $0), input: $0.input) }
+        let base = CIImage(cgImage: preview)
+        var image = Renderer.render(aids.retouched(base, a), a, lut: lut, mask: aids.mask)
+        let scale = Double(longEdge) / max(image.extent.width, image.extent.height)
+        if scale < 1 { image = image.applyingFilter("CILanczosScaleTransform", parameters: [kCIInputScaleKey: scale]) }
+        image = image.cropped(to: image.extent.insetBy(dx: 0.01, dy: 0.01).integral)
+        guard let pixels = Renderer.cgImage(image, space: CGColorSpace(name: CGColorSpace.sRGB)!) else { return nil }
+        let data = NSMutableData()
+        guard let target = CGImageDestinationCreateWithData(data, "public.jpeg" as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(target, pixels, [kCGImageDestinationLossyCompressionQuality: 0.82] as CFDictionary)
+        guard CGImageDestinationFinalize(target) else { return nil }
+        finished.keep(data as Data, for: key)
+        return data as Data
+    }
+}

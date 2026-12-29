@@ -35,6 +35,8 @@ public struct ExportSettings: Codable, Sendable, Hashable {
     public var fileName = "{name}"
     public var metadata = Metadata.withoutLocation
     public var socialCrops: Set<SocialCrop> = []
+    /// Writes caption and keywords into the file. Optional, so settings from older versions stay readable.
+    public var writesCaptions: Bool?
     public init() {}
 
     public func name(for photo: Photo, number: Int) -> String {
@@ -60,7 +62,7 @@ public enum ExportError: LocalizedError {
 public enum Exporter {
     /// Writes one finished image. Existing files are kept; the new one gets a number.
     @discardableResult
-    public static func write(_ image: CIImage, original: URL?, name: String, to folder: URL, settings: ExportSettings) throws -> URL {
+    public static func write(_ image: CIImage, original: URL?, name: String, to folder: URL, settings: ExportSettings, caption: Caption? = nil) throws -> URL {
         var image = image
         if let longEdge = settings.longEdge {
             let scale = Double(longEdge) / max(image.extent.width, image.extent.height)
@@ -80,6 +82,7 @@ public enum Exporter {
         let partial = folder.appending(path: ".\(UUID().uuidString).partial")
         guard let target = CGImageDestinationCreateWithURL(partial as CFURL, settings.format.type.identifier as CFString, 1, nil) else { throw ExportError.cannotWrite }
         var properties = metadata(of: original, mode: settings.metadata)
+        if let caption, !caption.isEmpty { add(caption, to: &properties) }
         properties[kCGImageDestinationLossyCompressionQuality] = settings.quality
         CGImageDestinationAddImage(target, pixels, properties as CFDictionary)
         guard CGImageDestinationFinalize(target) else {
@@ -87,6 +90,14 @@ public enum Exporter {
             throw ExportError.cannotWrite
         }
         return try moveWithoutOverwriting(partial, to: folder, name: name, fileExtension: settings.format.fileExtension)
+    }
+
+    private static func add(_ caption: Caption, to properties: inout [CFString: Any]) {
+        var iptc = properties[kCGImagePropertyIPTCDictionary] as? [CFString: Any] ?? [:], tiff = properties[kCGImagePropertyTIFFDictionary] as? [CFString: Any] ?? [:]
+        if !caption.text.isEmpty { iptc[kCGImagePropertyIPTCCaptionAbstract] = caption.text; tiff[kCGImagePropertyTIFFImageDescription] = caption.text }
+        if !caption.keywords.isEmpty { iptc[kCGImagePropertyIPTCKeywords] = caption.keywords }
+        properties[kCGImagePropertyIPTCDictionary] = iptc
+        properties[kCGImagePropertyTIFFDictionary] = tiff
     }
 
     /// `moveItem` fails when the target exists, so parallel exports cannot overwrite each other.

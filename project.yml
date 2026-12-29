@@ -43,11 +43,20 @@ targets:
             UTTypeConformsTo: [com.apple.package]
             UTTypeTagSpecification:
               public.filename-extension: [framiq]
+          - UTTypeIdentifier: io.github.niklaskoskowski.framiq.projectfile
+            UTTypeDescription: FramIQ-Projektdatei
+            UTTypeConformsTo: [public.json]
+            UTTypeTagSpecification:
+              public.filename-extension: [iq]
         CFBundleDocumentTypes:
           - CFBundleTypeName: FramIQ-Projekt
             CFBundleTypeRole: Editor
             LSHandlerRank: Owner
             LSItemContentTypes: [io.github.niklaskoskowski.framiq.project]
+          - CFBundleTypeName: FramIQ-Projektdatei
+            CFBundleTypeRole: Editor
+            LSHandlerRank: Owner
+            LSItemContentTypes: [io.github.niklaskoskowski.framiq.projectfile]
 schemes:
   FramIQ:
     build:

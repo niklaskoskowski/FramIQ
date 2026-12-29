@@ -10,6 +10,12 @@ public enum LabelNames {
     /// German and English words for one label.
     public static func words(for label: String) -> String { (german[label].map { $0 + " " } ?? "") + label.replacing("_", with: " ") }
 
+    /// One German noun for a label, with its adjective if it has one ("blauer Himmel").
+    public static func name(for label: String) -> String? {
+        guard let words = german[label]?.split(separator: " "), let noun = words.firstIndex(where: { $0.first?.isUppercase ?? false }) else { return nil }
+        return words[...noun].joined(separator: " ")
+    }
+
     private static let table = """
 abacus=Abakus Rechenschieber
 accordion=Akkordeon Ziehharmonika

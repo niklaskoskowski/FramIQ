@@ -296,4 +296,93 @@ import Testing
         #expect(edits.count == 12)
         #expect(edits.allSatisfy { abs($0.adjustments.exposure) <= 1.5 && $0.adjustments.contrast == 0 })
     }
+
+    @Test func clientGalleriesHoldOnlyWhatWasReleased() async throws {
+        let engine = try await processed(), ids = try engine.store.snapshot().photos.map(\.id)
+        let share = Share(token: Secret.token(), pin: "1", title: "Test", photoIDs: [ids[0]], expiresAt: .now.addingTimeInterval(60))
+        try engine.store.add(share)
+        let changes = Changes(), gallery = ProjectGallery(engine: engine) { _ in changes.add() }
+        // Broken files have no picture to show.
+        #expect(try gallery.photos().count == 12)
+        try gallery.save(ClientPick(shareID: share.id, photoID: ids[0], isLiked: true, comment: "Dieses!"))
+        try gallery.decide(ids[1], verdict: .reject, stars: 2)
+        let snapshot = try engine.store.snapshot()
+        #expect(changes.count == 2 && snapshot.picks.count == 1 && snapshot.decisions[ids[0]] == nil)
+        #expect(snapshot.decisions[ids[1]]?.verdict == .reject && snapshot.decisions[ids[1]]?.byUser == true && snapshot.undoLabel == "Auswahl im Browser")
+
+        let data = try #require(try await gallery.image(ids[0], isLarge: false)), source = try #require(CGImageSourceCreateWithData(data as CFData, nil))
+        let properties = try #require(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
+        #expect(max(properties[kCGImagePropertyPixelWidth] as? Int ?? 0, properties[kCGImagePropertyPixelHeight] as? Int ?? 0) == 480)
+        #expect(properties[kCGImagePropertyGPSDictionary] == nil && (properties[kCGImagePropertyTIFFDictionary] as? [CFString: Any])?[kCGImagePropertyTIFFModel] == nil)
+
+        try engine.store.removeShare(share.id)
+        #expect(try engine.store.snapshot().picks.isEmpty)
+    }
+
+    @Test func offlineGalleryComesBack() async throws {
+        let engine = try await processed(), ids = Array(try engine.store.snapshot().photos.map(\.id).prefix(2)), target = folder.appending(path: "Galerie")
+        let share = try await engine.writeOfflineGallery(title: "</script>Fest", photoIDs: ids, to: target)
+        for file in ["Galerie.html", "photos.js", "client.js", "gallery.css", "large/\(ids[0]).jpg", "small/\(ids[1]).jpg"] {
+            #expect(FileManager.default.fileExists(atPath: target.appending(path: file).path), "\(file)")
+        }
+        let page = try String(contentsOf: target.appending(path: "Galerie.html"), encoding: .utf8), data = try String(contentsOf: target.appending(path: "photos.js"), encoding: .utf8)
+        #expect(!page.contains("/static/") && page.contains("photos.js") && !data.contains("</script>") && !data.contains("DEMO"))
+        let answer = folder.appending(path: "Auswahl.json")
+        try Data(#"{"gallery":"\#(share.id)","picks":[{"id":"\#(ids[1])","isLiked":true,"comment":"Ja"},{"id":"fremd","isLiked":true,"comment":""}]}"#.utf8).write(to: answer)
+        #expect(try engine.importPicks(from: answer).id == share.id)
+        #expect(try engine.store.snapshot().picks == [ClientPick(shareID: share.id, photoID: ids[1], isLiked: true, comment: "Ja")])
+        try Data(#"{"gallery":"andere","picks":[]}"#.utf8).write(to: answer)
+        #expect(throws: OfflineGalleryError.unknownGallery) { try engine.importPicks(from: answer) }
+    }
+
+    @Test func captionsStateOnlyFactsAndKeepOwnTexts() async throws {
+        let engine = try await processed(), ids = try engine.store.snapshot().photos.map(\.id)
+        let facts = CaptionFacts(labels: ["people", "outdoor", "tent", "sky", "night_sky"], names: ["Kim"], faceCount: 3, location: "Hockenheim")
+        let caption = CaptionWriter.compose(photoID: ids[0], facts: facts)
+        #expect(caption.text == "Kim und zwei weitere Personen, Zelt, Nachthimmel, draußen, Hockenheim.")
+        #expect(caption.keywords == ["Kim", "Zelt", "Nachthimmel", "Hockenheim"])
+        #expect(CaptionWriter.compose(photoID: ids[0], facts: CaptionFacts(labels: [])).isEmpty)
+        #expect(CaptionWriter.compose(photoID: ids[0], facts: CaptionFacts(labels: ["crowd", "tent"], faceCount: 1)).text == "Menschenmenge, Zelt.")
+
+        try engine.store.save([Caption(photoID: ids[0], text: "Eigener Text", byUser: true), Caption(photoID: ids[1], text: "Mit Kim"), Caption(photoID: ids[2], text: "Ohne Namen")])
+        try engine.store.save([Caption(photoID: ids[0], text: "Vorschlag")])
+        #expect(try engine.store.snapshot().captions[ids[0]]?.text == "Eigener Text")
+
+        // The portable file never contains names, not even inside a caption.
+        try engine.store.assign([], newPeople: [Person(name: "Kim")])
+        let file = folder.appending(path: "Test.iq")
+        try engine.saveProjectFile(to: file)
+        let restored = try ProjectEngine.restore(ProjectFile(contentsOf: file), from: file, to: folder.appending(path: "Neu.framiq"))
+        let captions = try restored.store.snapshot().captions
+        #expect(captions[ids[0]]?.byUser == true && captions[ids[1]] == nil && captions[ids[2]]?.text == "Ohne Namen")
+
+        var settings = ExportSettings(); settings.writesCaptions = true
+        let target = folder.appending(path: "Export")
+        #expect(try await engine.export([ids[0]], to: target, settings: settings, mode: .maximum).isEmpty)
+        let exported = try #require(try FileManager.default.contentsOfDirectory(at: target, includingPropertiesForKeys: nil).first)
+        let properties = try #require(CGImageSourceCreateWithURL(exported as CFURL, nil).flatMap { CGImageSourceCopyPropertiesAtIndex($0, 0, nil) } as? [CFString: Any])
+        #expect((properties[kCGImagePropertyIPTCDictionary] as? [CFString: Any])?[kCGImagePropertyIPTCCaptionAbstract] as? String == "Eigener Text")
+    }
+
+    @Test func matchesAndLearnsAcrossAScene() async throws {
+        let engine = try await processed(), snapshot = try engine.store.snapshot()
+        let scene = try #require(snapshot.groups.first { $0.kind == .scene }), reference = try #require(scene.photoIDs.first { snapshot.scores[$0] != nil })
+        var edit = Edit(photoID: reference); edit.adjustments.contrast = 40; edit.finished = true
+        try engine.store.apply("Look", edits: [edit])
+        let others = ProjectEngine.scene(of: reference, in: try engine.store.snapshot())
+        #expect(!others.isEmpty && !others.contains(reference))
+        let edits = try await engine.matchScene(others, to: reference, mode: .maximum)
+        #expect(!edits.isEmpty && edits.allSatisfy { $0.adjustments.contrast == 40 && !$0.finished })
+        let brackets = Set(snapshot.groups.filter { $0.kind == .bracket }.flatMap(\.photoIDs))
+        #expect(brackets.isDisjoint(with: others))
+        #expect(try await engine.styleExamples().count == 1)
+        #expect(try engine.tasteSeries().isEmpty)
+    }
+
+    private final class Changes: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = 0
+        var count: Int { lock.withLock { value } }
+        func add() { lock.withLock { value += 1 } }
+    }
 }

@@ -14,6 +14,16 @@ public struct BandShift: Codable, Sendable, Hashable {
     public var isNeutral: Bool { hue == 0 && saturation == 0 && luminance == 0 }
 }
 
+/// A blemish covered with skin from right next to it. Positions are 0…1 in the uncropped photo, sizes relative to its long edge.
+public struct RetouchSpot: Codable, Sendable, Hashable {
+    public var x, y, radius: Double
+    /// Center of the area that covers the spot.
+    public var sourceX, sourceY: Double
+    public init(x: Double, y: Double, radius: Double, sourceX: Double, sourceY: Double) {
+        self.x = x; self.y = y; self.radius = radius; self.sourceX = sourceX; self.sourceY = sourceY
+    }
+}
+
 /// All edits of one photo. Exposure is in stops, every other slider runs −100…100 (or 0…100).
 public struct Adjustments: Codable, Sendable, Hashable {
     public var exposure = 0.0
@@ -39,6 +49,11 @@ public struct Adjustments: Codable, Sendable, Hashable {
     public var backgroundExposure = 0.0
     public var backgroundSaturation = 0.0
     public var backgroundBlur = 0.0
+    /// Retouching, 0…100.
+    public var skinSmoothing = 0.0
+    public var eyeBrightness = 0.0
+    public var teethWhitening = 0.0
+    public var spots: [RetouchSpot] = []
 
     public init() {}
     public static let linearCurve = [0, 0.25, 0.5, 0.75, 1]
@@ -47,11 +62,15 @@ public struct Adjustments: Codable, Sendable, Hashable {
     /// Whether the subject has to be separated from the background.
     public var needsMask: Bool { subjectExposure != 0 || backgroundExposure != 0 || backgroundSaturation != 0 || backgroundBlur != 0 }
 
-    /// Everything except framing, for copying a look to other photos.
+    /// Whether faces have to be located in the photo.
+    public var needsFaces: Bool { skinSmoothing != 0 || eyeBrightness != 0 || teethWhitening != 0 }
+
+    /// Everything except framing and single spots, for copying a look to other photos.
     public func look(keepingFramingOf other: Adjustments) -> Adjustments {
         var copy = self
         copy.crop = other.crop
         copy.straighten = other.straighten
+        copy.spots = other.spots
         return copy
     }
 }
@@ -72,6 +91,8 @@ extension Adjustments {
         try read(.lutStrength, \.lutStrength); try read(.crop, \.crop); try read(.straighten, \.straighten)
         try read(.subjectExposure, \.subjectExposure); try read(.backgroundExposure, \.backgroundExposure)
         try read(.backgroundSaturation, \.backgroundSaturation); try read(.backgroundBlur, \.backgroundBlur)
+        try read(.skinSmoothing, \.skinSmoothing); try read(.eyeBrightness, \.eyeBrightness)
+        try read(.teethWhitening, \.teethWhitening); try read(.spots, \.spots)
         guard curve.count == Self.linearCurve.count, bands.count == HueBand.allCases.count else {
             throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Wrong number of curve points or color bands"))
         }

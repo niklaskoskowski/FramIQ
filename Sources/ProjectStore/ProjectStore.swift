@@ -174,6 +174,32 @@ public final class ProjectStore: Sendable {
                 t.add(column: "tags", .jsonText).notNull().defaults(to: "[]")
             }
         }
+        migrator.registerMigration("3") { db in
+            try db.alter(table: "people") { t in t.add(column: "retouch", .double) }
+            try db.create(table: "captions") { t in
+                t.primaryKey("photoID", .text).references("photos", onDelete: .cascade)
+                t.column("text", .text).notNull()
+                t.column("keywords", .jsonText).notNull()
+                t.column("byUser", .boolean).notNull()
+            }
+            try db.create(table: "shares") { t in
+                t.primaryKey("id", .text)
+                t.column("token", .text).notNull().unique()
+                t.column("pin", .text).notNull()
+                t.column("title", .text).notNull()
+                t.column("photoIDs", .jsonText).notNull()
+                t.column("createdAt", .datetime).notNull()
+                t.column("expiresAt", .datetime).notNull()
+                t.column("isOffline", .boolean).notNull()
+            }
+            try db.create(table: "clientPicks") { t in
+                t.column("shareID", .text).notNull().references("shares", onDelete: .cascade)
+                t.column("photoID", .text).notNull().references("photos", onDelete: .cascade)
+                t.column("isLiked", .boolean).notNull()
+                t.column("comment", .text).notNull()
+                t.primaryKey(["shareID", "photoID"])
+            }
+        }
         return migrator
     }
 
@@ -193,6 +219,9 @@ public final class ProjectStore: Sendable {
         public var info = ProjectInfo()
         public var people: [String: Person] = [:]
         public var contents: [String: PhotoContent] = [:]
+        public var captions: [String: Caption] = [:]
+        public var shares: [Share] = []
+        public var picks: [ClientPick] = []
         public var undoLabel: String?
         public var redoLabel: String?
         public init() {}
@@ -213,6 +242,9 @@ public final class ProjectStore: Sendable {
             s.info = try ProjectInfo.fetchOne(db) ?? s.info
             s.people = Dictionary(uniqueKeysWithValues: try Person.fetchAll(db).map { ($0.id, $0) })
             s.contents = Dictionary(uniqueKeysWithValues: try PhotoContent.fetchAll(db).map { ($0.photoID, $0) })
+            s.captions = Dictionary(uniqueKeysWithValues: try Caption.fetchAll(db).map { ($0.photoID, $0) })
+            s.shares = try Share.order(Column("createdAt").desc).fetchAll(db)
+            s.picks = try ClientPick.fetchAll(db)
             s.undoLabel = try Self.undoable.fetchOne(db)?.label
             s.redoLabel = try Self.redoable.fetchOne(db)?.label
             return s
@@ -328,6 +360,27 @@ public final class ProjectStore: Sendable {
             _ = try JobRecord.filter(outdated.contains(Column("photoID")) && Column("kind") == JobKind.content.rawValue).deleteAll(db)
         }
     }
+
+    // MARK: Captions
+
+    /// Suggestions never replace what a person wrote.
+    public func save(_ captions: [Caption]) throws {
+        try db.write { db in
+            for caption in captions where try Photo.exists(db, key: caption.photoID) {
+                if !caption.byUser, try Caption.fetchOne(db, key: caption.photoID)?.byUser == true { continue }
+                if caption.isEmpty { _ = try Caption.deleteOne(db, key: caption.photoID) } else { try caption.save(db) }
+            }
+        }
+    }
+
+    // MARK: Client galleries
+
+    public func add(_ share: Share) throws { try db.write { db in try share.insert(db) } }
+    /// Also deletes what the client chose.
+    public func removeShare(_ id: String) throws { try db.write { db in _ = try Share.deleteOne(db, key: id) } }
+    public func share(token: String) throws -> Share? { try db.read { db in try Share.filter(Column("token") == token).fetchOne(db) } }
+    public func picks(shareID: String) throws -> [ClientPick] { try db.read { db in try ClientPick.filter(Column("shareID") == shareID).fetchAll(db) } }
+    public func save(_ pick: ClientPick) throws { try db.write { db in try pick.save(db) } }
 
     // MARK: Project details
 

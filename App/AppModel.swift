@@ -16,7 +16,7 @@ struct PersonSummary: Identifiable, Hashable {
 final class AppModel {
     enum Mode: String, CaseIterable { case gallery = "Galerie", cull = "Auswahl", people = "Personen", edit = "Bearbeiten", export = "Export" }
     enum GroupingView: String, CaseIterable { case series = "Serien", similar = "Ähnliche", duplicates = "Duplikate", scenes = "Szenen" }
-    enum Filter: String, CaseIterable { case all = "Alle Fotos", undecided = "Offen", keep = "Behalten", reject = "Abgelehnt", starred = "Mit Sternen" }
+    enum Filter: String, CaseIterable { case all = "Alle Fotos", undecided = "Offen", keep = "Behalten", reject = "Abgelehnt", starred = "Mit Sternen", picked = "Vom Kunden gewählt" }
     enum Order: String, CaseIterable { case date = "Nach Datum", score = "Beste zuerst" }
     enum Sheet: Identifiable { case autoCull, copyCard, details; var id: Self { self } }
     /// Limits the photos to one person, shown inside the search field.
@@ -62,6 +62,8 @@ final class AppModel {
     private(set) var job: Job?
     private(set) var isUpdating = false
     private(set) var copiedLook: Adjustments?
+    var learned = Learned()
+    var sharing = Sharing()
     private var task: Task<Void, Never>?
     private var isAnalyzing = false
     @ObservationIgnored private var resumesAnalysis = false
@@ -85,9 +87,12 @@ final class AppModel {
         UserDefaults.standard.set(recentProjects.prefix(10).map(\.path), forKey: "recentProjects")
         refresh()
         process()
+        startLearning()
     }
 
     func close() {
+        stopSharing()
+        learned.task?.cancel()
         // Keeps the project file up to date. If its disk is missing, the project itself still has everything.
         if let engine, let path = data.info.filePath { try? engine.saveProjectFile(to: URL(filePath: path)) }
         task?.cancel()
@@ -327,7 +332,7 @@ final class AppModel {
     func deletePeople() {
         alert = Alert(title: "Personen und Gesichtsdaten aus diesem Projekt löschen?", text: "Alle Namen und Zuordnungen gehen verloren. Die Fotos bleiben unverändert.",
                       action: .init(label: "Gesichtsdaten löschen", role: .destructive) {
-            self.attempt("Die Gesichtsdaten konnten nicht vollständig gelöscht werden.") { try self.engine?.store.deletePeople() }
+            self.attempt("Die Gesichtsdaten konnten nicht vollständig gelöscht werden.") { try self.engine?.deletePeople() }
             self.personID = nil
             self.searchTokens = []
             self.refresh()
@@ -370,7 +375,7 @@ final class AppModel {
 
     private func faces(of id: String) -> [Face] { data.faces.values.joined().filter { $0.personID == id } }
 
-    private func savePeople(_ label: String, people: [Person] = [], tags: [PersonTag] = []) {
+    func savePeople(_ label: String, people: [Person] = [], tags: [PersonTag] = []) {
         attempt("Die Änderung konnte nicht gespeichert werden.") { try engine?.store.apply(label, people: people, tags: tags) }
         refresh()
     }
@@ -400,8 +405,8 @@ final class AppModel {
             let people = Set((self.data.faces[id] ?? []).compactMap(\.personID))
             guard self.searchTokens.allSatisfy({ people.contains($0.id) }) else { return false }
             guard !words.isEmpty else { return true }
-            let content = self.data.contents[id]
-            let text = Self.folded(([self.photos[id]?.baseName ?? "", content?.text ?? ""] + (content?.labels.map(LabelNames.words) ?? [])
+            let content = self.data.contents[id], caption = self.data.captions[id]
+            let text = Self.folded(([self.photos[id]?.baseName ?? "", content?.text ?? "", caption?.text ?? ""] + (caption?.keywords ?? []) + (content?.labels.map(LabelNames.words) ?? [])
                 + people.compactMap { self.data.people[$0]?.name }).joined(separator: " ").replacing("\n", with: " "))
             // Short words only at the beginning of a word, otherwise "Ei" would find almost everything.
             return words.allSatisfy { $0.count > 3 ? text.contains($0) : (" " + text).contains(" " + $0) }
@@ -466,14 +471,15 @@ final class AppModel {
         case .scenes: [.scene]
         }
         let order = Dictionary(uniqueKeysWithValues: data.photos.enumerated().map { ($1.id, $0) })
-        let verdict: Verdict? = switch filter { case .all: nil; case .undecided: .undecided; case .keep: .keep; case .reject: .reject; case .starred: nil }
-        let matches = matchesSearch(), needsStars = filter == .starred
+        let verdict: Verdict? = switch filter { case .all: nil; case .undecided: .undecided; case .keep: .keep; case .reject: .reject; case .starred, .picked: nil }
+        let matches = matchesSearch(), needsStars = filter == .starred, picks = filter == .picked ? clientChoice : nil
         func isVisible(_ id: String) -> Bool {
             (matches?.contains(id) ?? true) && (verdict.map { decision(id).verdict == $0 } ?? true) && (!needsStars || decision(id).stars > 0)
+                && (picks?.contains(id) ?? true)
         }
         visible = data.photos.map(\.id).filter(isVisible)
         if self.order == .score {
-            let totals = Dictionary(uniqueKeysWithValues: visible.map { id in (id, data.scores[id].map { Scoring.total($0) } ?? -1) })
+            let totals = Dictionary(uniqueKeysWithValues: visible.map { id in (id, data.scores[id].map { Scoring.total($0, weights: learned.weights) } ?? -1) })
             visible.sort { (decision($0).stars, totals[$0]!) > (decision($1).stars, totals[$1]!) }
         }
         selection?.formIntersection(visible)
@@ -490,7 +496,7 @@ final class AppModel {
 
     // MARK: Decisions
 
-    private func save(_ label: String, decisions: [Decision] = [], edits: [Edit] = []) {
+    func save(_ label: String, decisions: [Decision] = [], edits: [Edit] = []) {
         attempt("Die Änderung konnte nicht gespeichert werden.") {
             try engine?.store.apply(label, decisions: decisions, edits: edits)
             for decision in decisions { data.decisions[decision.photoID] = decision }
@@ -498,6 +504,7 @@ final class AppModel {
             data.undoLabel = label
             data.redoLabel = nil
         }
+        noteForLearning(decisions, edits)
     }
 
     func decide(_ verdict: Verdict) {
@@ -538,12 +545,12 @@ final class AppModel {
     }
 
     func proposals(settings: CullSettings) -> [Proposal] {
-        AutoCull.plan(groups: data.groups, scores: data.scores, decisions: data.decisions, settings: settings)
+        AutoCull.plan(groups: data.groups, scores: data.scores, decisions: data.decisions, settings: settings, weights: learned.weights)
     }
 
     func proposal(for photoID: String) -> Proposal? {
         guard let group = data.groups.first(where: { ($0.kind == .burst || $0.kind == .bracket) && $0.photoIDs.contains(photoID) }) else { return nil }
-        return AutoCull.plan(groups: [group], scores: data.scores, decisions: data.decisions, settings: cullSettings).first { $0.photoID == photoID }
+        return AutoCull.plan(groups: [group], scores: data.scores, decisions: data.decisions, settings: cullSettings, weights: learned.weights).first { $0.photoID == photoID }
     }
 
     func apply(_ proposals: [Proposal]) {
@@ -561,7 +568,7 @@ final class AppModel {
         guard let group, let position = groups.firstIndex(of: group) else { return }
         let ids = Set(group.photoIDs)
         let series = data.groups.filter { ($0.kind == .burst || $0.kind == .bracket) && !ids.isDisjoint(with: $0.photoIDs) }
-        let plan = AutoCull.plan(groups: series, scores: data.scores, decisions: data.decisions, settings: cullSettings)
+        let plan = AutoCull.plan(groups: series, scores: data.scores, decisions: data.decisions, settings: cullSettings, weights: learned.weights)
             .filter { ids.contains($0.photoID) && $0.verdict != .undecided }
         save("Serie bestätigen", decisions: plan.map {
             var decision = decision($0.photoID)
@@ -674,7 +681,7 @@ final class AppModel {
         }
     }
 
-    private func chooseTarget(_ prompt: String) -> URL? {
+    func chooseTarget(_ prompt: String) -> URL? {
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
@@ -744,7 +751,7 @@ final class AppModel {
 
     func cancelJob() { task?.cancel() }
 
-    private func run(_ label: String, total: Int = 0, _ work: @escaping @MainActor (ProjectEngine) async throws -> Void) {
+    func run(_ label: String, total: Int = 0, _ work: @escaping @MainActor (ProjectEngine) async throws -> Void) {
         guard let engine else { return }
         let previous = task
         // Analysis can resume at any time, so it makes way. Copies and exports always finish first.
@@ -765,7 +772,7 @@ final class AppModel {
         }
     }
 
-    private func report() -> @Sendable (Int, Int) -> Void {
+    func report() -> @Sendable (Int, Int) -> Void {
         { done, total in
             Task { @MainActor in self.advanceJob(to: done, of: total) }
         }
@@ -779,24 +786,24 @@ final class AppModel {
         self.job = job
     }
 
-    private static func background<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
+    static func background<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
         try await Task.detached(priority: .userInitiated) { try work() }.value
     }
 
-    private func describe(_ failure: ProjectEngine.ExportFailure) -> String {
+    func describe(_ failure: ProjectEngine.ExportFailure) -> String {
         "\(photos[failure.photoID]?.fileName ?? "Foto"): \(failure.message)"
     }
 
-    private func showFailures(_ what: String, _ lines: [String]) {
+    func showFailures(_ what: String, _ lines: [String]) {
         guard !lines.isEmpty else { return }
         let more = lines.count > 5 ? "\nund \(lines.count - 5) weitere" : ""
         alert = Alert(title: "Einige Dateien \(what).", text: lines.prefix(5).joined(separator: "\n") + more)
     }
 
-    private func show(_ title: String, _ error: any Error) { alert = Alert(title: title, text: error.localizedDescription) }
+    func show(_ title: String, _ error: any Error) { alert = Alert(title: title, text: error.localizedDescription) }
 
     @discardableResult
-    private func attempt(_ title: String, _ work: () throws -> Void) -> Bool {
+    func attempt(_ title: String, _ work: () throws -> Void) -> Bool {
         do { try work(); return true } catch { show(title, error); return false }
     }
 }

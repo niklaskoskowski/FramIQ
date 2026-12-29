@@ -18,6 +18,10 @@ struct PhotoCanvas: NSViewRepresentable {
     /// Width of the original, so 100 % is right even while a smaller preview is shown.
     let pixelWidth: Double
     @Binding var viewport: Viewport
+    /// Covered spots, drawn as circles.
+    var spots: [RetouchSpot] = []
+    /// Clicks report the place in 0…1 image coordinates instead of zooming.
+    var onPick: ((CGPoint) -> Void)?
 
     func makeNSView(context: Context) -> CanvasView { CanvasView() }
     func updateNSView(_ view: CanvasView, context: Context) {
@@ -25,6 +29,9 @@ struct PhotoCanvas: NSViewRepresentable {
         view.pixelWidth = pixelWidth
         view.viewport = viewport
         view.onChange = { viewport = $0 }
+        view.spots = spots
+        if (view.onPick == nil) != (onPick == nil) { view.window?.invalidateCursorRects(for: view) }
+        view.onPick = onPick
         view.needsDisplay = true
     }
 }
@@ -34,6 +41,10 @@ final class CanvasView: MTKView, MTKViewDelegate {
     var pixelWidth = 0.0
     var viewport = Viewport()
     var onChange: (Viewport) -> Void = { _ in }
+    var spots: [RetouchSpot] = []
+    var onPick: ((CGPoint) -> Void)?
+    private var hasDragged = false
+    private let circles = CAShapeLayer()
     private let queue: (any MTLCommandQueue)?
 
     init() {
@@ -46,6 +57,13 @@ final class CanvasView: MTKView, MTKViewDelegate {
         enableSetNeedsDisplay = true
         colorPixelFormat = .bgra8Unorm
         colorspace = CGColorSpace(name: CGColorSpace.displayP3)
+        circles.fillColor = nil
+        circles.strokeColor = NSColor.white.cgColor
+        circles.lineWidth = 1.5
+        circles.shadowOpacity = 0.8
+        circles.shadowRadius = 1
+        circles.shadowOffset = .zero
+        layer?.addSublayer(circles)
     }
     @available(*, unavailable) required init(coder: NSCoder) { fatalError() }
 
@@ -63,6 +81,26 @@ final class CanvasView: MTKView, MTKViewDelegate {
         }
     }
 
+    /// Where the image lies in the view, in screen pixels with the origin at the bottom left.
+    private var frameOfImage: CGRect {
+        guard let image else { return .zero }
+        let scale = scale, size = CGSize(width: image.extent.width * scale, height: image.extent.height * scale)
+        func offset(_ available: Double, _ length: Double, _ center: Double) -> Double {
+            length <= available ? (available - length) / 2 : min(0, max(available - length, available / 2 - length * center))
+        }
+        return CGRect(x: offset(drawableSize.width, size.width, viewport.center.x).rounded(), y: offset(drawableSize.height, size.height, 1 - viewport.center.y).rounded(),
+                      width: size.width, height: size.height)
+    }
+
+    private func drawCircles() {
+        let frame = frameOfImage, backing = window?.backingScaleFactor ?? 2, path = CGMutablePath()
+        for spot in spots {
+            let radius = max(spot.radius * max(frame.width, frame.height) * 1.3 / backing, 5)
+            path.addEllipse(in: CGRect(x: (frame.minX + spot.x * frame.width) / backing - radius, y: (frame.minY + (1 - spot.y) * frame.height) / backing - radius, width: radius * 2, height: radius * 2))
+        }
+        circles.path = path
+    }
+
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) { needsDisplay = true }
 
     func draw(in view: MTKView) {
@@ -71,15 +109,12 @@ final class CanvasView: MTKView, MTKViewDelegate {
         let background = CIColor(color: NSColor.underPageBackgroundColor) ?? .gray
         var output = CIImage(color: background).cropped(to: bounds)
         if let image {
-            let scale = scale, size = CGSize(width: image.extent.width * scale, height: image.extent.height * scale)
-            func offset(_ available: Double, _ length: Double, _ center: Double) -> Double {
-                length <= available ? (available - length) / 2 : min(0, max(available - length, available / 2 - length * center))
-            }
-            let x = offset(bounds.width, size.width, viewport.center.x), y = offset(bounds.height, size.height, 1 - viewport.center.y)
+            let scale = scale, frame = frameOfImage
             let sampled = scale > 1.5 ? image.samplingNearest() : image.samplingLinear()
-            output = sampled.transformed(by: CGAffineTransform(a: scale, b: 0, c: 0, d: scale, tx: x.rounded(), ty: y.rounded()), highQualityDownsample: true)
+            output = sampled.transformed(by: CGAffineTransform(a: scale, b: 0, c: 0, d: scale, tx: frame.minX, ty: frame.minY), highQualityDownsample: true)
                 .composited(over: output).cropped(to: bounds)
         }
+        drawCircles()
         let destination = CIRenderDestination(width: Int(bounds.width), height: Int(bounds.height), pixelFormat: colorPixelFormat,
                                               commandBuffer: buffer, mtlTextureProvider: { drawable.texture })
         destination.colorSpace = colorspace
@@ -106,7 +141,14 @@ final class CanvasView: MTKView, MTKViewDelegate {
     }
 
     override func scrollWheel(with event: NSEvent) { pan(event.scrollingDeltaX, event.scrollingDeltaY) }
-    override func mouseDragged(with event: NSEvent) { pan(event.deltaX, event.deltaY) }
+    override func mouseDragged(with event: NSEvent) { hasDragged = true; pan(event.deltaX, event.deltaY) }
+
+    override func mouseUp(with event: NSEvent) {
+        let frame = frameOfImage, point = convertToBacking(convert(event.locationInWindow, from: nil))
+        if let onPick, !hasDragged, frame.contains(point) { onPick(CGPoint(x: (point.x - frame.minX) / frame.width, y: 1 - (point.y - frame.minY) / frame.height)) }
+    }
+
+    override func resetCursorRects() { if onPick != nil { addCursorRect(bounds, cursor: .crosshair) } }
 
     override func magnify(with event: NSEvent) {
         let factor = scale / fitScale * (1 + event.magnification)
@@ -114,7 +156,8 @@ final class CanvasView: MTKView, MTKViewDelegate {
     }
 
     override func mouseDown(with event: NSEvent) {
-        guard event.clickCount == 2, let size = image?.extent.size else { return }
+        hasDragged = false
+        guard onPick == nil, event.clickCount == 2, let size = image?.extent.size else { return }
         if viewport.isZoomed { change { $0 = Viewport() }; return }
         let point = convertToBacking(convert(event.locationInWindow, from: nil)), scale = fitScale
         let x = (point.x - (drawableSize.width - size.width * scale) / 2) / (size.width * scale)
