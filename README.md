@@ -10,7 +10,7 @@
 ## Was schon geht
 
 - **Import:** Ordner hinzufügen oder von der Karte kopieren, auf Wunsch mit Sicherungskopie. Jede Kopie wird per Prüfsumme bestätigt. RAW und JPEG zählen als ein Foto.
-- **Gruppen:** Serien, ähnliche Bilder, Duplikate, Szenen, Belichtungsreihen, Panoramen und Momente wie „Trauung“, „Feier“ oder „Rennen“.
+- **Gruppen:** Serien, ähnliche Bilder, Duplikate, Szenen, Belichtungsreihen, Panoramen und Momente wie „Zeremonie“, „Feier“ oder „Rennen“.
 - **Bewertung:** Schärfe, Belichtung, Ästhetik, Gesichter und offene Augen. Jeder Vorschlag hat eine Begründung.
 - **Auto-Auswahl:** die besten jeder Serie oder eine feste Anzahl, verteilt über alle Szenen. Erst Vorschau, dann anwenden. Eigene Entscheidungen bleiben, Belichtungsreihen und Panoramen werden nie abgelehnt.
 - **Highlights und Warnungen:** zeigt die stärksten Fotos ohne Wiederholungen und markiert Fotos mit geschlossenen Augen, Unschärfe oder schlechter Belichtung, wenn es kein besseres gibt.
