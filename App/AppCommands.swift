@@ -1,0 +1,72 @@
+import Engine
+import SwiftUI
+
+struct AppCommands: Commands {
+    let model: AppModel
+
+    /// Plain keys must not fire while a sheet, an alert or a text field is in use.
+    private var canUseKeys: Bool { model.photoID != nil && model.mode != .export && model.sheet == nil && model.alert == nil }
+
+    var body: some Commands {
+        CommandGroup(replacing: .newItem) {
+            Button("Neues Projekt …") { model.createProject() }.keyboardShortcut("n")
+            Button("Projekt öffnen …") { model.chooseProject() }.keyboardShortcut("o")
+            Button("Projekt schließen") { model.close() }.disabled(model.engine == nil)
+            Divider()
+            Button("Fotos hinzufügen …") { model.chooseFolders() }.keyboardShortcut("i").disabled(model.engine == nil)
+            Button("Von Karte kopieren …") { model.sheet = .copyCard }.keyboardShortcut("i", modifiers: [.command, .shift]).disabled(model.engine == nil)
+            Button("Verschobenen Ordner suchen …") { model.relinkMissingSource() }.disabled(model.missingSources.isEmpty)
+            Divider()
+            Button("Abgelehnte Fotos in den Papierkorb legen …") { model.trashRejected() }.disabled(model.rejected.isEmpty || model.isWorking)
+        }
+        CommandGroup(replacing: .undoRedo) {
+            Button(model.data.undoLabel.map { "\($0) widerrufen" } ?? "Widerrufen") { model.undo() }
+                .keyboardShortcut("z").disabled(model.data.undoLabel == nil)
+            Button(model.data.redoLabel.map { "\($0) wiederholen" } ?? "Wiederholen") { model.redo() }
+                .keyboardShortcut("z", modifiers: [.command, .shift]).disabled(model.data.redoLabel == nil)
+        }
+        CommandGroup(before: .sidebar) {
+            ForEach(Array(AppModel.Mode.allCases.enumerated()), id: \.element) { index, mode in
+                Button(mode.rawValue) { model.mode = mode }
+                    .keyboardShortcut(KeyEquivalent(Character("\(index + 1)"))).disabled(model.engine == nil)
+            }
+            Divider()
+        }
+        CommandMenu("Foto") {
+            Group {
+                Button("Vorheriges Foto") { model.step(-1) }.keyboardShortcut(.leftArrow, modifiers: [])
+                Button("Nächstes Foto") { model.step(1) }.keyboardShortcut(.rightArrow, modifiers: [])
+                Divider()
+                Button("Behalten") { model.decide(.keep) }.keyboardShortcut(.upArrow, modifiers: [])
+                Button("Ablehnen") { model.decide(.reject) }.keyboardShortcut(.downArrow, modifiers: [])
+                Button("Serie bestätigen") { model.confirmSeries() }.keyboardShortcut(.return, modifiers: [])
+                Menu("Sterne") {
+                    ForEach(1...5, id: \.self) { stars in
+                        Button("\(stars)") { model.rate(stars) }.keyboardShortcut(KeyEquivalent(Character("\(stars)")), modifiers: [])
+                    }
+                }
+                Divider()
+                Button("Lupe") { model.toggleLoupe() }.keyboardShortcut("z", modifiers: [])
+                Button("Vergleichen") { model.cycleComparison() }.keyboardShortcut("c", modifiers: []).disabled(model.mode != .cull)
+            }
+            .disabled(!canUseKeys)
+            Divider()
+            Group {
+                Button("Look kopieren") { model.copyLook() }.keyboardShortcut("c", modifiers: [.command, .shift])
+                Button("Look einfügen") { model.pasteLook() }.keyboardShortcut("v", modifiers: [.command, .shift]).disabled(model.copiedLook == nil)
+                Button("Look auf ganze Gruppe anwenden") { model.applyLookToGroup() }
+            }
+            .disabled(model.photoID == nil)
+        }
+    }
+}
+
+extension AppModel {
+    /// Zooms straight to the most important face, or to the subject.
+    func toggleLoupe() {
+        guard !viewport.isZoomed, let photoID else { viewport = Viewport(); return }
+        let scores = data.scores[photoID]
+        viewport = Viewport(scale: .actualPixels, center: CGPoint(x: scores?.focusX ?? 0.5, y: scores?.focusY ?? 0.5))
+    }
+    func cycleComparison() { compareCount = [1: 2, 2: 4][compareCount] ?? 1 }
+}

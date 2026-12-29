@@ -1,0 +1,54 @@
+name: FramIQ
+options:
+  bundleIdPrefix: io.github.niklaskoskowski
+  developmentLanguage: de
+  deploymentTarget:
+    macOS: "26.0"
+packages:
+  Engine:
+    path: .
+targets:
+  FramIQ:
+    type: application
+    platform: macOS
+    sources: [App]
+    dependencies:
+      - package: Engine
+        product: Engine
+    settings:
+      base:
+        PRODUCT_NAME: FramIQ
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.niklaskoskowski.FramIQ
+        MARKETING_VERSION: 0.1.0
+        CURRENT_PROJECT_VERSION: 1
+        SWIFT_VERSION: "6.0"
+        ARCHS: arm64
+        CODE_SIGN_IDENTITY: "-"
+        CODE_SIGN_STYLE: Manual
+        ENABLE_HARDENED_RUNTIME: YES
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleLocalizations: [de]
+        LSApplicationCategoryType: public.app-category.photography
+        NSHumanReadableCopyright: MIT-Lizenz
+        UTExportedTypeDeclarations:
+          - UTTypeIdentifier: io.github.niklaskoskowski.framiq.project
+            UTTypeDescription: FramIQ-Projekt
+            UTTypeConformsTo: [com.apple.package]
+            UTTypeTagSpecification:
+              public.filename-extension: [framiq]
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: FramIQ-Projekt
+            CFBundleTypeRole: Editor
+            LSHandlerRank: Owner
+            LSItemContentTypes: [io.github.niklaskoskowski.framiq.project]
+schemes:
+  FramIQ:
+    build:
+      targets: {FramIQ: all}
+    run:
+      config: Debug

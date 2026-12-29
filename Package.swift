@@ -1,0 +1,35 @@
+// swift-tools-version: 6.2
+import PackageDescription
+
+let package = Package(
+    name: "FramIQ",
+    defaultLocalization: "de",
+    platforms: [.macOS(.v26)],
+    products: [
+        .library(name: "Engine", targets: ["Engine"]),
+        .executable(name: "framiqctl", targets: ["framiqctl"]),
+    ],
+    dependencies: [
+        .package(url: "https://github.com/groue/GRDB.swift", exact: "7.12.1"),
+    ],
+    targets: [
+        .target(name: "FramIQCore"),
+        .target(name: "PerformanceKit", dependencies: ["FramIQCore"]),
+        .target(name: "CullingKit", dependencies: ["FramIQCore"]),
+        .target(name: "ProjectStore", dependencies: ["FramIQCore", .product(name: "GRDB", package: "GRDB.swift")]),
+        .target(name: "ImportKit", dependencies: ["FramIQCore"]),
+        .target(name: "AnalysisKit", dependencies: ["FramIQCore"]),
+        .target(name: "DevelopKit", dependencies: ["FramIQCore"]),
+        .target(name: "ExportKit", dependencies: ["FramIQCore", "DevelopKit", "ImportKit"]),
+        .target(name: "Engine", dependencies: [
+            "FramIQCore", "PerformanceKit", "CullingKit", "ProjectStore",
+            "ImportKit", "AnalysisKit", "DevelopKit", "ExportKit",
+        ]),
+        .target(name: "DemoKit"),
+        .executableTarget(name: "framiqctl", dependencies: ["Engine", "DemoKit"]),
+        .testTarget(name: "CullingKitTests", dependencies: ["CullingKit", "PerformanceKit"]),
+        .testTarget(name: "DevelopKitTests", dependencies: ["DevelopKit"]),
+        .testTarget(name: "EngineTests", dependencies: ["Engine", "DemoKit"]),
+    ],
+    swiftLanguageModes: [.v6]
+)

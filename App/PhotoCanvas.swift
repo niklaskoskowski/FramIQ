@@ -1,0 +1,126 @@
+import CoreImage
+import Engine
+import MetalKit
+import SwiftUI
+
+/// What part of the photo is visible. Shared by all photos in a comparison.
+struct Viewport: Equatable {
+    enum Scale: Equatable { case fit, actualPixels, times(Double) }
+    var scale = Scale.fit
+    /// Center in 0…1 image coordinates, origin top left.
+    var center = CGPoint(x: 0.5, y: 0.5)
+    var isZoomed: Bool { scale != .fit }
+}
+
+/// Draws a photo with Metal, so full resolution edits stay fluid.
+struct PhotoCanvas: NSViewRepresentable {
+    let image: CIImage?
+    /// Width of the original, so 100 % is right even while a smaller preview is shown.
+    let pixelWidth: Double
+    @Binding var viewport: Viewport
+
+    func makeNSView(context: Context) -> CanvasView { CanvasView() }
+    func updateNSView(_ view: CanvasView, context: Context) {
+        view.image = image
+        view.pixelWidth = pixelWidth
+        view.viewport = viewport
+        view.onChange = { viewport = $0 }
+        view.needsDisplay = true
+    }
+}
+
+final class CanvasView: MTKView, MTKViewDelegate {
+    var image: CIImage?
+    var pixelWidth = 0.0
+    var viewport = Viewport()
+    var onChange: (Viewport) -> Void = { _ in }
+    private let queue: (any MTLCommandQueue)?
+
+    init() {
+        let device = MTLCreateSystemDefaultDevice()
+        queue = device?.makeCommandQueue()
+        super.init(frame: .zero, device: device)
+        delegate = self
+        framebufferOnly = false
+        isPaused = true
+        enableSetNeedsDisplay = true
+        colorPixelFormat = .bgra8Unorm
+        colorspace = CGColorSpace(name: CGColorSpace.displayP3)
+    }
+    @available(*, unavailable) required init(coder: NSCoder) { fatalError() }
+
+    private var fitScale: Double {
+        guard let size = image?.extent.size, size.width > 0, size.height > 0 else { return 1 }
+        return min(drawableSize.width / size.width, drawableSize.height / size.height)
+    }
+    /// Screen pixels per pixel of the image on hand.
+    private var scale: Double {
+        guard let width = image?.extent.width, width > 0 else { return 1 }
+        return switch viewport.scale {
+        case .fit: fitScale
+        case .actualPixels: max(pixelWidth, width) / width
+        case .times(let factor): fitScale * factor
+        }
+    }
+
+    func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) { needsDisplay = true }
+
+    func draw(in view: MTKView) {
+        guard let drawable = currentDrawable, let buffer = queue?.makeCommandBuffer() else { return }
+        let bounds = CGRect(origin: .zero, size: drawableSize)
+        let background = CIColor(color: NSColor.underPageBackgroundColor) ?? .gray
+        var output = CIImage(color: background).cropped(to: bounds)
+        if let image {
+            let scale = scale, size = CGSize(width: image.extent.width * scale, height: image.extent.height * scale)
+            func offset(_ available: Double, _ length: Double, _ center: Double) -> Double {
+                length <= available ? (available - length) / 2 : min(0, max(available - length, available / 2 - length * center))
+            }
+            let x = offset(bounds.width, size.width, viewport.center.x), y = offset(bounds.height, size.height, 1 - viewport.center.y)
+            let sampled = scale > 1.5 ? image.samplingNearest() : image.samplingLinear()
+            output = sampled.transformed(by: CGAffineTransform(a: scale, b: 0, c: 0, d: scale, tx: x.rounded(), ty: y.rounded()), highQualityDownsample: true)
+                .composited(over: output).cropped(to: bounds)
+        }
+        let destination = CIRenderDestination(width: Int(bounds.width), height: Int(bounds.height), pixelFormat: colorPixelFormat,
+                                              commandBuffer: buffer, mtlTextureProvider: { drawable.texture })
+        destination.colorSpace = colorspace
+        destination.isFlipped = true
+        _ = try? Renderer.context.startTask(toRender: output, from: bounds, to: destination, at: .zero)
+        buffer.present(drawable)
+        buffer.commit()
+    }
+
+    // MARK: Input
+
+    private func change(_ body: (inout Viewport) -> Void) {
+        body(&viewport)
+        viewport.center.x = min(max(viewport.center.x, 0), 1)
+        viewport.center.y = min(max(viewport.center.y, 0), 1)
+        needsDisplay = true
+        onChange(viewport)
+    }
+
+    private func pan(_ dx: Double, _ dy: Double) {
+        guard viewport.isZoomed, let size = image?.extent.size else { return }
+        let backing = window?.backingScaleFactor ?? 2, factor = backing / scale
+        change { $0.center.x -= dx * factor / size.width; $0.center.y -= dy * factor / size.height }
+    }
+
+    override func scrollWheel(with event: NSEvent) { pan(event.scrollingDeltaX, event.scrollingDeltaY) }
+    override func mouseDragged(with event: NSEvent) { pan(event.deltaX, event.deltaY) }
+
+    override func magnify(with event: NSEvent) {
+        let factor = scale / fitScale * (1 + event.magnification)
+        change { $0.scale = factor <= 1.01 ? .fit : .times(min(factor, 16)) }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard event.clickCount == 2, let size = image?.extent.size else { return }
+        if viewport.isZoomed { change { $0 = Viewport() }; return }
+        let point = convertToBacking(convert(event.locationInWindow, from: nil)), scale = fitScale
+        let x = (point.x - (drawableSize.width - size.width * scale) / 2) / (size.width * scale)
+        let y = 1 - (point.y - (drawableSize.height - size.height * scale) / 2) / (size.height * scale)
+        change { $0 = Viewport(scale: .actualPixels, center: CGPoint(x: x, y: y)) }
+    }
+
+    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); needsDisplay = true }
+}

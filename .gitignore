@@ -1,0 +1,36 @@
+# Build
+.build/
+.swiftpm/
+DerivedData/
+xcuserdata/
+*.xcuserstate
+.DS_Store
+
+# Never in the repository: photos, projects, LUTs, models, secrets
+*.framiq/
+*.sqlite*
+*.cube
+*.mlmodel
+*.mlpackage/
+*.mlmodelc/
+*.p12
+*.p8
+*.cer
+*.mobileprovision
+.env*
+*.[jJ][pP][gG]
+*.[jJ][pP][eE][gG]
+*.[hH][eE][iI][cCfF]
+*.[hH][iI][fF]
+*.[tT][iI][fF]
+*.[tT][iI][fF][fF]
+*.[dD][nN][gG]
+*.[rR][aA][fF]
+*.[cC][rR][23]
+*.[aA][rR][wW]
+*.[nN][eE][fF]
+*.[oO][rR][fF]
+*.[rR][wW]2
+*.zip
+*.mp4
+*.mov

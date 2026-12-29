@@ -1,0 +1,159 @@
+import Foundation
+
+/// A folder that photos were imported from. Photos store paths relative to it,
+/// so a project can move to another Mac by re-pointing its sources.
+public struct Source: Codable, Sendable, Hashable, Identifiable {
+    public var id: String
+    public var path: String
+    public init(id: String = UUID().uuidString, path: String) { self.id = id; self.path = path }
+    public var url: URL { URL(filePath: path, directoryHint: .isDirectory) }
+}
+
+/// One shot. RAW and camera JPEG of the same shot are a single photo.
+public struct Photo: Codable, Sendable, Hashable, Identifiable {
+    public var id: String
+    public var sourceID: String
+    public var rawPath: String?
+    public var jpegPath: String?
+    public var capturedAt: Date?
+    public var cameraMake: String?
+    public var cameraModel: String?
+    public var lens: String?
+    public var iso: Double?
+    public var aperture: Double?
+    public var shutter: Double?
+    public var focalLength: Double?
+    public var width: Int
+    public var height: Int
+    /// Decoder that developed this RAW first. Pinned so a macOS update cannot change the look.
+    public var rawDecoder: String?
+
+    public init(id: String = UUID().uuidString, sourceID: String, rawPath: String? = nil, jpegPath: String? = nil,
+                capturedAt: Date? = nil, cameraMake: String? = nil, cameraModel: String? = nil, lens: String? = nil,
+                iso: Double? = nil, aperture: Double? = nil, shutter: Double? = nil, focalLength: Double? = nil,
+                width: Int = 0, height: Int = 0, rawDecoder: String? = nil) {
+        self.id = id; self.sourceID = sourceID; self.rawPath = rawPath; self.jpegPath = jpegPath
+        self.capturedAt = capturedAt; self.cameraMake = cameraMake; self.cameraModel = cameraModel; self.lens = lens
+        self.iso = iso; self.aperture = aperture; self.shutter = shutter; self.focalLength = focalLength
+        self.width = width; self.height = height; self.rawDecoder = rawDecoder
+    }
+
+    public var primaryPath: String { rawPath ?? jpegPath ?? "" }
+    public var fileName: String { (primaryPath as NSString).lastPathComponent }
+    public var baseName: String { (fileName as NSString).deletingPathExtension }
+
+    /// EV = log2(N² / t) − log2(ISO / 100)
+    public var exposureValue: Double? {
+        guard let aperture, let shutter, let iso, aperture > 0, shutter > 0, iso > 0 else { return nil }
+        return log2(aperture * aperture / shutter) - log2(iso / 100)
+    }
+}
+
+/// Rectangle in 0…1 image coordinates, origin top left.
+public struct UnitRect: Codable, Sendable, Hashable {
+    public var x, y, width, height: Double
+    public init(x: Double, y: Double, width: Double, height: Double) {
+        self.x = x; self.y = y; self.width = width; self.height = height
+    }
+    public static let full = UnitRect(x: 0, y: 0, width: 1, height: 1)
+    public var midX: Double { x + width / 2 }
+    public var midY: Double { y + height / 2 }
+
+    public func intersectionOverUnion(_ o: UnitRect) -> Double {
+        let w = min(x + width, o.x + o.width) - max(x, o.x)
+        let h = min(y + height, o.y + o.height) - max(y, o.y)
+        guard w > 0, h > 0 else { return 0 }
+        return w * h / (width * height + o.width * o.height - w * h)
+    }
+}
+
+public struct Face: Codable, Sendable, Hashable, Identifiable {
+    public var id: String
+    public var photoID: String
+    public var x, y, width, height: Double
+    public var captureQuality: Double?
+    /// 0 closed … 1 open. `nil` when the eyes could not be judged.
+    public var eyesOpen: Double?
+    public var sharpness: Double?
+    /// Bystanders are not main faces and never count against a photo.
+    public var isMain: Bool
+
+    public init(id: String = UUID().uuidString, photoID: String, rect: UnitRect, captureQuality: Double? = nil,
+                eyesOpen: Double? = nil, sharpness: Double? = nil, isMain: Bool = false) {
+        self.id = id; self.photoID = photoID
+        x = rect.x; y = rect.y; width = rect.width; height = rect.height
+        self.captureQuality = captureQuality; self.eyesOpen = eyesOpen; self.sharpness = sharpness; self.isMain = isMain
+    }
+    public var rect: UnitRect { UnitRect(x: x, y: y, width: width, height: height) }
+}
+
+/// Measured values, all 0…1. `nil` means "could not be measured", never "good".
+public struct Scores: Codable, Sendable, Hashable {
+    public var photoID: String
+    public var modelVersion: String
+    public var aesthetics: Double?
+    public var sharpness: Double?
+    public var exposure: Double?
+    public var faceQuality: Double?
+    public var eyesOpen: Double?
+    public var mainFaceCount: Int
+    public var clippedHighlights: Double
+    public var clippedShadows: Double
+    public var isUtility: Bool
+    /// Difference hash, bit pattern of a UInt64.
+    public var imageHash: Int64?
+    /// Where the subject is, for the loupe and for automatic crops.
+    public var focusX: Double
+    public var focusY: Double
+
+    public init(photoID: String, modelVersion: String = "", aesthetics: Double? = nil, sharpness: Double? = nil,
+                exposure: Double? = nil, faceQuality: Double? = nil, eyesOpen: Double? = nil, mainFaceCount: Int = 0,
+                clippedHighlights: Double = 0, clippedShadows: Double = 0, isUtility: Bool = false,
+                imageHash: Int64? = nil, focusX: Double = 0.5, focusY: Double = 0.5) {
+        self.photoID = photoID; self.modelVersion = modelVersion; self.aesthetics = aesthetics
+        self.sharpness = sharpness; self.exposure = exposure; self.faceQuality = faceQuality; self.eyesOpen = eyesOpen
+        self.mainFaceCount = mainFaceCount; self.clippedHighlights = clippedHighlights
+        self.clippedShadows = clippedShadows; self.isUtility = isUtility; self.imageHash = imageHash
+        self.focusX = focusX; self.focusY = focusY
+    }
+}
+
+public struct Embedding: Codable, Sendable, Hashable {
+    public var photoID: String
+    public var modelVersion: String
+    public var vector: Data
+    public init(photoID: String, modelVersion: String, values: [Float]) {
+        self.photoID = photoID; self.modelVersion = modelVersion
+        vector = values.withUnsafeBytes { Data($0) }
+    }
+    public var values: [Float] {
+        [Float](unsafeUninitializedCapacity: vector.count / 4) { buffer, count in
+            count = vector.copyBytes(to: buffer) / 4
+        }
+    }
+}
+
+public enum Verdict: String, Codable, Sendable, CaseIterable { case undecided, keep, reject }
+
+public struct Decision: Codable, Sendable, Hashable {
+    public var photoID: String
+    public var verdict: Verdict
+    public var stars: Int
+    /// `true` once a person decided. Auto-cull never overrides these.
+    public var byUser: Bool
+    public var reason: String?
+    public init(photoID: String, verdict: Verdict = .undecided, stars: Int = 0, byUser: Bool = false, reason: String? = nil) {
+        self.photoID = photoID; self.verdict = verdict; self.stars = stars; self.byUser = byUser; self.reason = reason
+    }
+}
+
+public enum GroupKind: String, Codable, Sendable, CaseIterable { case burst, bracket, similar, duplicate, scene }
+
+public struct PhotoGroup: Codable, Sendable, Hashable, Identifiable {
+    public var id: String
+    public var kind: GroupKind
+    public var photoIDs: [String]
+    public init(id: String = UUID().uuidString, kind: GroupKind, photoIDs: [String]) {
+        self.id = id; self.kind = kind; self.photoIDs = photoIDs
+    }
+}
