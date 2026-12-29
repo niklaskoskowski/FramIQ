@@ -69,6 +69,44 @@ public struct BrushMask: Codable, Sendable, Hashable, Identifiable {
     public var hasEffect: Bool { exposure != 0 || contrast != 0 || temperature != 0 || saturation != 0 }
 }
 
+/// Finer retouching of faces, each 0…100.
+public struct Retouch: Codable, Sendable, Hashable {
+    public var shine = 0.0, redness = 0.0, darkCircles = 0.0, eyeWhites = 0.0
+    public var foreheadLines = 0.0, eyeLines = 0.0, frownLines = 0.0, neckLines = 0.0
+    /// Brings the neck closer to the color of the face.
+    public var neckTone = 0.0
+    /// Evens out light and shadow on the skin without touching its color.
+    public var dodgeBurn = 0.0
+    public init() {}
+    public var isNeutral: Bool { self == Retouch() }
+
+    /// Ready-made strengths for all faces.
+    public enum Amount: CaseIterable, Sendable { case light, strong }
+
+    private enum CodingKeys: String, CodingKey { case shine, redness, darkCircles, eyeWhites, foreheadLines, eyeLines, frownLines, neckLines, neckTone, dodgeBurn }
+    private static var paths: [(CodingKeys, WritableKeyPath<Retouch, Double>)] {
+        [(.shine, \.shine), (.redness, \.redness), (.darkCircles, \.darkCircles), (.eyeWhites, \.eyeWhites), (.foreheadLines, \.foreheadLines),
+         (.eyeLines, \.eyeLines), (.frownLines, \.frownLines), (.neckLines, \.neckLines), (.neckTone, \.neckTone), (.dodgeBurn, \.dodgeBurn)]
+    }
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        for (key, path) in Self.paths { if let value = try values.decodeIfPresent(Double.self, forKey: key) { self[keyPath: path] = value } }
+    }
+}
+
+/// Something else behind the subject.
+public struct Backdrop: Codable, Sendable, Hashable {
+    /// Encoded sRGB, 0…1.
+    public var red, green, blue: Double
+    /// File in the project, shown instead of the color.
+    public var image: String?
+    /// Soft shadow of the subject, 0…100.
+    public var shadow: Double
+    public init(red: Double = 0.85, green: Double = 0.85, blue: Double = 0.85, image: String? = nil, shadow: Double = 40) {
+        self.red = red; self.green = green; self.blue = blue; self.image = image; self.shadow = shadow
+    }
+}
+
 /// Groups of settings that can be copied or saved on their own.
 public enum AdjustmentPart: String, Codable, Sendable, CaseIterable, Identifiable {
     case light, whiteBalance, color, detail, look, effects, subject, retouch, masks, framing
@@ -136,6 +174,8 @@ public struct Adjustments: Codable, Sendable, Hashable {
     public var skinSmoothing = 0.0
     public var eyeBrightness = 0.0
     public var teethWhitening = 0.0
+    public var retouch = Retouch()
+    public var backdrop: Backdrop?
     public var spots: [RetouchSpot] = []
     /// Shows the photo as the lens drew it. Off by default, so lens errors are corrected wherever the lens is known.
     public var keepsLensErrors = false
@@ -145,10 +185,25 @@ public struct Adjustments: Codable, Sendable, Hashable {
     public static let neutral = Adjustments()
     public var isNeutral: Bool { self == .neutral }
     /// Whether the subject has to be separated from the background.
-    public var needsMask: Bool { subjectExposure != 0 || backgroundExposure != 0 || backgroundSaturation != 0 || backgroundBlur != 0 }
+    public var needsMask: Bool { subjectExposure != 0 || backgroundExposure != 0 || backgroundSaturation != 0 || backgroundBlur != 0 || backdrop != nil }
+
+    /// Only has an effect with a new background.
+    public var backdropShadow: Double { get { backdrop?.shadow ?? Backdrop().shadow } set { backdrop?.shadow = newValue } }
 
     /// Whether faces have to be located in the photo.
-    public var needsFaces: Bool { skinSmoothing != 0 || eyeBrightness != 0 || teethWhitening != 0 }
+    public var needsFaces: Bool { skinSmoothing != 0 || eyeBrightness != 0 || teethWhitening != 0 || !retouch.isNeutral }
+
+    /// Retouches everything that differs from day to day. Wrinkles are only softened, moles and scars stay.
+    public func retouched(_ amount: Retouch.Amount) -> Adjustments {
+        var copy = self, r = Retouch()
+        let isStrong = amount == .strong
+        (copy.skinSmoothing, copy.eyeBrightness, copy.teethWhitening) = isStrong ? (50, 35, 40) : (25, 15, 20)
+        (r.shine, r.redness, r.darkCircles, r.eyeWhites) = isStrong ? (70, 70, 65, 50) : (40, 40, 35, 25)
+        (r.foreheadLines, r.eyeLines, r.frownLines, r.neckLines) = isStrong ? (50, 40, 50, 40) : (0, 0, 0, 0)
+        (r.neckTone, r.dodgeBurn) = isStrong ? (40, 45) : (0, 20)
+        copy.retouch = r
+        return copy
+    }
 
     /// Everything except framing, painted areas and single spots, for copying a look to other photos.
     public func look(keepingFramingOf other: Adjustments) -> Adjustments { other.taking(AdjustmentPart.lookParts, from: self) }
@@ -165,8 +220,8 @@ public struct Adjustments: Codable, Sendable, Hashable {
             case .detail: take(\.sharpening, \.noiseReduction)
             case .look: take(\.useCameraLook, \.lutID, \.lutStrength)
             case .effects: take(\.grain, \.vignette)
-            case .subject: take(\.subjectExposure, \.backgroundExposure, \.backgroundSaturation, \.backgroundBlur)
-            case .retouch: take(\.skinSmoothing, \.eyeBrightness, \.teethWhitening)
+            case .subject: take(\.subjectExposure, \.backgroundExposure, \.backgroundSaturation, \.backgroundBlur, \.backdrop)
+            case .retouch: take(\.skinSmoothing, \.eyeBrightness, \.teethWhitening, \.retouch)
             case .masks: take(\.brushes)
             case .framing: take(\.crop, \.straighten, \.quarterTurns, \.isMirrored)
             }
@@ -232,6 +287,8 @@ extension Adjustments {
         try read(.backgroundSaturation, \.backgroundSaturation); try read(.backgroundBlur, \.backgroundBlur)
         try read(.skinSmoothing, \.skinSmoothing); try read(.eyeBrightness, \.eyeBrightness)
         try read(.teethWhitening, \.teethWhitening); try read(.spots, \.spots)
+        try read(.retouch, \.retouch)
+        backdrop = try values.decodeIfPresent(Backdrop.self, forKey: .backdrop)
         try read(.keepsLensErrors, \.keepsLensErrors)
         try read(.whites, \.whites); try read(.blacks, \.blacks); try read(.vibrance, \.vibrance); try read(.grading, \.grading)
         try read(.sharpening, \.sharpening); try read(.noiseReduction, \.noiseReduction)

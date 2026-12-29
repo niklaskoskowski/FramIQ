@@ -22,8 +22,8 @@
 - **Automatisch korrigieren:** Belichtung und Weißabgleich, einzeln oder für alle behaltenen Fotos.
 - **Objektivkorrektur:** entfernt Verzeichnung, Farbsäume und dunkle Ecken bei RAWs, mit den Daten der Kamera oder den Messwerten von Lensfun.
 - **Szene angleichen:** überträgt den Look eines Fotos auf seine Szene und gleicht dabei Belichtung und Weißabgleich an.
-- **Retusche:** Haut glätten (Poren und Leberflecke bleiben), Augen und Zähne aufhellen, Flecken verdecken. Die Stärke lässt sich pro Person einstellen.
-- **Motiv und Hintergrund:** getrennt aufhellen, Hintergrund unscharf machen oder entsättigen.
+- **Retusche:** Haut glätten (Poren und Leberflecke bleiben), Glanz, Rötungen, Augenringe und Falten mildern, Licht auf der Haut ausgleichen, Augen, Augenweiß und Zähne aufhellen, Hals an das Gesicht angleichen, Flecken verdecken. Zwei Vorgaben für alle Gesichter, die Stärke lässt sich pro Person einstellen.
+- **Motiv und Hintergrund:** getrennt aufhellen, Hintergrund unscharf machen, entsättigen oder durch eine Farbe oder ein Bild ersetzen, mit weichem Schatten.
 - **Look:** Belichtung, Weißabgleich (auch per Pipette), Kontrast, Lichter, Tiefen, Weiß, Schwarz, Tonkurve, Dynamik, einzelne Farben, eigene Farben für Tiefen, Mitten und Lichter, Vignette, Körnung, `.cube`-LUTs, Farben von einem anderen Bild und der Look der Kamera.
 - **Details und Bildausschnitt:** Schärfen, Entrauschen, Zuschneiden, Drehen und Spiegeln. Warnflächen zeigen, wo Lichter und Tiefen keine Zeichnung haben.
 - **Gemalte Masken:** eine Fläche ausmalen und nur dort oder überall sonst Helligkeit und Farbe ändern.
@@ -130,7 +130,7 @@ and macOS 26 or later. The app is not notarized, so macOS asks you to allow it u
 | `DevelopKit` | RAW, color, LUTs, crops, auto-correction, scene matching |
 | `LensKit` | lens correction (camera data, Lensfun) |
 | `RAWFallback` | opens RAW files with LibRaw |
-| `RetouchKit` | skin, eyes, teeth, spots |
+| `RetouchKit` | skin, eyes, teeth, wrinkles, spots |
 | `StyleKit` | learns taste and style, tested before use |
 | `CaptionKit` | captions from recognized facts |
 | `WebServer` | phone view and client galleries (Hummingbird) |

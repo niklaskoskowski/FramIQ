@@ -845,6 +845,17 @@ final class AppModel {
         refresh()
     }
 
+    /// Lets the user choose a picture for behind the subject and returns its name in the project.
+    func importBackdrop() -> String? {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.image]
+        panel.prompt = "Als Hintergrund verwenden"
+        guard panel.runModal() == .OK, let file = panel.url else { return nil }
+        var name: String?
+        attempt("Das Bild konnte nicht geöffnet werden.") { name = try engine?.addBackdrop(file) }
+        return name
+    }
+
     // MARK: Export
 
     func export(_ ids: [String], settings: ExportSettings) {

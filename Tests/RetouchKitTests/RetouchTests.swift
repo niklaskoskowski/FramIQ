@@ -50,6 +50,70 @@ struct RetouchTests {
         #expect(abs(range(none) - range(before)) < 0.004)
     }
 
+    /// One face with only skin, whose zones are the given parts of the picture.
+    private func zoned(_ size: Int, zones: (Int, Int) -> SIMD3<Float> = { _, _ in .zero }, lines: (Int, Int) -> SIMD3<Float> = { _, _ in .zero }) -> FaceMap {
+        func image(_ value: (Int, Int) -> SIMD3<Float>) -> CGImage {
+            let all = (0..<size * size).map { value($0 % size, $0 / size) }
+            return FaceMap.image(all.map(\.x), all.map(\.y), all.map(\.z), size, size)!
+        }
+        var map = map(size)
+        map.parts[0].zones = image(zones); map.parts[0].lines = image(lines)
+        return map
+    }
+    private func retouched(_ picture: CGImage, _ map: FaceMap, _ body: (inout Retouch) -> Void) -> PixelGrid {
+        var a = Adjustments(); body(&a.retouch)
+        return pixels(Retoucher.apply(to: CIImage(cgImage: picture), a, map: map))
+    }
+
+    @Test func removesShineAndRednessWithoutChangingOtherSkin() {
+        let picture = skin(400) { x, y in
+            if isInDisc(x, y, 120, 200, 25) { return SIMD3(0.98, 0.94, 0.92) }
+            if isInDisc(x, y, 280, 200, 25) { return SIMD3(0.8, 0.45, 0.42) }
+            return nil
+        }
+        let map = zoned(400), before = PixelGrid(picture)!
+        let matte = retouched(picture, map) { $0.shine = 100 }, calm = retouched(picture, map) { $0.redness = 100 }
+        #expect(matte.color(120, 200).luminance < before.color(120, 200).luminance - 0.08)
+        // The color of skin comes back instead of gray.
+        #expect(matte.color(120, 200).r - matte.color(120, 200).b > before.color(120, 200).r - before.color(120, 200).b + 0.05)
+        #expect(calm.color(280, 200).r - calm.color(280, 200).g < (before.color(280, 200).r - before.color(280, 200).g) * 0.75)
+        #expect(abs(matte.color(200, 40).g - before.color(200, 40).g) < 0.02 && abs(calm.color(200, 40).g - before.color(200, 40).g) < 0.02)
+    }
+
+    @Test func softensLinesOnlyInTheirZone() {
+        // The same line on the forehead and on the cheek, and a dark mole on the forehead.
+        let picture = skin(400) { x, y in
+            if isInDisc(x, y, 330, 60, 4) { return SIMD3(0.3, 0.18, 0.14) }
+            return (abs(y - 60) < 2 || abs(y - 300) < 2) && x < 300 ? SIMD3(0.68, 0.48, 0.39) : nil
+        }
+        let before = PixelGrid(picture)!, after = retouched(picture, zoned(400, lines: { _, y in y < 200 ? SIMD3(1, 0, 0) : .zero })) { $0.foreheadLines = 100 }
+        func depth(_ grid: PixelGrid, _ y: Int) -> Double { grid.color(150, y + 12).g - grid.color(150, y).g }
+        #expect(depth(after, 60) < depth(before, 60) * 0.7)
+        #expect(abs(depth(after, 300) - depth(before, 300)) < 0.01)
+        #expect(after.color(330, 60).g < 0.3)
+    }
+
+    @Test func brightensUnderTheEyesAndWhitensThem() {
+        let picture = skin(400) { x, y in
+            if isInDisc(x, y, 200, 120, 14) { return SIMD3(0.8, 0.7, 0.55) }
+            return isInDisc(x, y, 200, 170, 20) ? SIMD3(0.62, 0.44, 0.42) : nil
+        }
+        let map = zoned(400, zones: { x, y in isInDisc(x, y, 200, 120, 14) ? SIMD3(0, 1, 0) : isInDisc(x, y, 200, 170, 24) ? SIMD3(1, 0, 0) : .zero })
+        let before = PixelGrid(picture)!, after = retouched(picture, map) { $0.darkCircles = 100; $0.eyeWhites = 100 }
+        #expect(after.color(200, 170).luminance > before.color(200, 170).luminance + 0.04)
+        // It never gets brighter than the skin around it.
+        #expect(after.color(200, 170).luminance < before.color(200, 300).luminance + 0.01)
+        #expect(after.color(200, 120).r - after.color(200, 120).b < (before.color(200, 120).r - before.color(200, 120).b) * 0.6)
+    }
+
+    @Test func bringsTheNeckCloserToTheFace() {
+        let picture = skin(400) { _, y in y > 260 ? SIMD3(0.7, 0.58, 0.52) : nil }
+        let map = zoned(400, zones: { _, y in y > 260 ? SIMD3(0, 0, 1) : .zero })
+        let before = PixelGrid(picture)!, after = retouched(picture, map) { $0.neckTone = 100 }
+        #expect(abs(after.color(200, 350).r - 0.8) < abs(before.color(200, 350).r - 0.8) * 0.6)
+        #expect(abs(after.color(200, 100).r - 0.8) < 0.01)
+    }
+
     @Test func healsASpotWithoutLeavingAnEdge() throws {
         // Light falls off to the right, so a plain copy would be visible.
         func light(_ x: Int) -> SIMD3<Double> { SIMD3(0.8, 0.6, 0.5) * (1 - Double(x) / 800) }

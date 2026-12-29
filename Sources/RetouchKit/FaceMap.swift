@@ -16,6 +16,10 @@ public struct FaceMap: Sendable {
         public var skin: CGImage
         public var eyes: CGImage
         public var teeth: CGImage?
+        /// Several masks in one picture: under the eyes, white of the eyes, neck.
+        public var zones: CGImage?
+        /// Where wrinkles appear: forehead, corners of the eyes, between the brows.
+        public var lines: CGImage?
     }
     public var parts: [Part]
     public init(parts: [Part]) { self.parts = parts }
@@ -38,11 +42,11 @@ public struct FaceMap: Sendable {
             func points(_ region: FaceObservation.Landmarks2D.Region) -> [CGPoint] { region.pointsInImageCoordinates(size, origin: .upperLeft) }
             return part(face, pixels: pixels, people: people, outlines: Outlines(
                 eyes: [points(landmarks.leftEye), points(landmarks.rightEye)], brows: [points(landmarks.leftEyebrow), points(landmarks.rightEyebrow)],
-                lips: points(landmarks.outerLips), mouth: points(landmarks.innerLips)))
+                lips: points(landmarks.outerLips), mouth: points(landmarks.innerLips), jaw: points(landmarks.faceContour)))
         })
     }
 
-    struct Outlines { var eyes: [[CGPoint]]; var brows: [[CGPoint]]; var lips: [CGPoint]; var mouth: [CGPoint] }
+    struct Outlines { var eyes: [[CGPoint]]; var brows: [[CGPoint]]; var lips: [CGPoint]; var mouth: [CGPoint]; var jaw: [CGPoint] = [] }
 
     static func part(_ face: Face, pixels: PixelGrid, people: GrayGrid?, outlines: Outlines) -> Part? {
         let w = Double(pixels.width), h = Double(pixels.height), rect = face.rect
@@ -91,8 +95,28 @@ public struct FaceMap: Sendable {
                 if share > Double(area.count) * 0.15 { teeth = image(blurred(inner, width, height, radius: max(1, Int(faceHeight * 0.004))), width, height) }
             }
         }
+        let zones = FaceZones(outlines, faceHeight: faceHeight)
+        func masked(_ shapes: [[CGPoint]], feather: Double, by other: [Float]) -> [Float] {
+            guard !shapes.isEmpty, let area = drawn(shapes, growing: 0, feather: feather) else { return [Float](repeating: 0, count: width * height) }
+            return zip(area, other).map { $0 * $1 }
+        }
+        let neck = masked(zones.neck, feather: 0.03, by: skin)
+        // The white of an eye is bright and without color, unlike iris, lashes and lid.
+        var whites = [Float](repeating: 0, count: width * height)
+        for eye in outlines.eyes {
+            guard let inner = drawn([eye], growing: 0, feather: 0.004) else { continue }
+            let places = inner.indices.filter { inner[$0] > 0.5 }, colors = places.map { pixels.color(left + $0 % width, top + $0 / width) }
+            guard places.count > 30, case let light = colors.map(\.luminance).sorted(), case let peak = light[light.count * 9 / 10], peak > 0.2 else { continue }
+            for i in inner.indices where inner[i] > 0 {
+                let c = pixels.color(left + i % width, top + i / width), high = max(c.r, c.g, c.b), colorful = (high - min(c.r, c.g, c.b)) / max(high, 0.01)
+                whites[i] = max(whites[i], inner[i] * Float(smoothstep(0.55, 0.8, c.luminance / peak) * (1 - smoothstep(0.35, 0.55, colorful))))
+            }
+        }
+        whites = blurred(whites, width, height, radius: max(1, Int(faceHeight * 0.003)))
+        let zoneImage = image(masked(zones.underEyes, feather: 0.03, by: skin), whites, neck, width, height)
+        let lineImage = image(masked(zones.forehead, feather: 0.03, by: skin), masked(zones.eyeCorners, feather: 0.03, by: skin), masked(zones.frown, feather: 0.025, by: skin), width, height)
         return Part(faceID: face.id, height: rect.height, area: UnitRect(x: Double(left) / w, y: Double(top) / h, width: Double(width) / w, height: Double(height) / h),
-                    skin: skinImage, eyes: eyeImage, teeth: teeth)
+                    skin: skinImage, eyes: eyeImage, teeth: teeth, zones: zoneImage, lines: lineImage)
     }
 
     // MARK: Drawing
@@ -113,6 +137,18 @@ public struct FaceMap: Sendable {
             return true
         }
         return drawn ? blurred(data.map { Float($0) / 255 }, width, height, radius: max(1, Int(feather))) : nil
+    }
+
+    /// Three masks as red, green and blue.
+    static func image(_ first: [Float], _ second: [Float], _ third: [Float], _ width: Int, _ height: Int) -> CGImage? {
+        var bytes = [UInt8](repeating: 255, count: width * height * 4)
+        for i in 0..<(width * height) {
+            bytes[i * 4] = UInt8(min(max(first[i], 0), 1) * 255); bytes[i * 4 + 1] = UInt8(min(max(second[i], 0), 1) * 255); bytes[i * 4 + 2] = UInt8(min(max(third[i], 0), 1) * 255)
+        }
+        return CGDataProvider(data: Data(bytes) as CFData).flatMap {
+            CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue), provider: $0, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+        }
     }
 
     static func image(_ values: [Float], _ width: Int, _ height: Int) -> CGImage? {

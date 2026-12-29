@@ -10,6 +10,7 @@ public final class ProjectStore: Sendable {
     public var previewsURL: URL { url.appending(path: "previews", directoryHint: .isDirectory) }
     public var lutsURL: URL { url.appending(path: "luts", directoryHint: .isDirectory) }
     public var masksURL: URL { url.appending(path: "masks", directoryHint: .isDirectory) }
+    public var backdropsURL: URL { url.appending(path: "backdrops", directoryHint: .isDirectory) }
     private var backupsURL: URL { url.appending(path: "backups", directoryHint: .isDirectory) }
     private var lockURL: URL { url.appending(path: "project.lock") }
 

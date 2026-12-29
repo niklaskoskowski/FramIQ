@@ -15,7 +15,8 @@ public enum Renderer {
 
     /// Order: RAW → noise and sharpness → framing → exposure and white balance → camera look → sliders → LUT → subject and background → painted areas → vignette and grain.
     /// - Parameter mask: white where the subject is, any size.
-    public static func render(_ base: CIImage, _ a: Adjustments, look: CameraLook? = nil, lut: PreparedLUT? = nil, mask: CIImage? = nil, applyCrop: Bool = true) -> CIImage {
+    /// - Parameter backdrop: picture for behind the subject, any size.
+    public static func render(_ base: CIImage, _ a: Adjustments, look: CameraLook? = nil, lut: PreparedLUT? = nil, mask: CIImage? = nil, backdrop: CIImage? = nil, applyCrop: Bool = true) -> CIImage {
         var image = frame(Detail.apply(to: base, sharpening: a.sharpening, noiseReduction: a.noiseReduction), a, applyCrop: applyCrop)
         let extent = image.extent
         image = exposed(image, a)
@@ -24,7 +25,8 @@ public enum Renderer {
         if let lut { image = lut.apply(to: image, strength: a.lutStrength) }
         if a.needsMask, let mask, !mask.extent.isEmpty {
             let fitted = mask.transformed(by: CGAffineTransform(scaleX: base.extent.width / mask.extent.width, y: base.extent.height / mask.extent.height))
-            image = separated(image, a, mask: frame(fitted, a, applyCrop: applyCrop), extent: extent)
+            let new = a.backdrop.map { self.backdrop($0, picture: backdrop, for: base.extent.size, a, applyCrop: applyCrop) }
+            image = separated(image, a, mask: frame(fitted, a, applyCrop: applyCrop), backdrop: new, unit: max(base.extent.width, base.extent.height), extent: extent)
         }
         for brush in a.brushes where brush.hasEffect {
             guard let mask = Self.mask(of: brush, for: base, a, applyCrop: applyCrop) else { continue }
@@ -90,12 +92,62 @@ public enum Renderer {
     /// Paints areas without detail: red where a channel is fully bright, blue where one is fully dark.
     public static func showingClipping(_ image: CIImage) -> CIImage { Detail.clipping(image) }
 
-    private static func separated(_ image: CIImage, _ a: Adjustments, mask: CIImage, extent: CGRect) -> CIImage {
+    /// The new background fills the uncropped photo, so it does not move while the crop changes.
+    private static func backdrop(_ backdrop: Backdrop, picture: CIImage?, for size: CGSize, _ a: Adjustments, applyCrop: Bool) -> CIImage {
+        let area = a.isOnItsSide ? CGRect(x: 0, y: 0, width: size.height, height: size.width) : CGRect(origin: .zero, size: size)
+        var filled = CIImage(color: CIColor(red: backdrop.red, green: backdrop.green, blue: backdrop.blue, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!) ?? .gray).cropped(to: area)
+        if let picture, backdrop.image != nil, !picture.extent.isEmpty {
+            let scale = max(area.width / picture.extent.width, area.height / picture.extent.height)
+            let large = picture.clampedToExtent().transformed(by: CGAffineTransform(translationX: area.midX, y: area.midY).scaledBy(x: scale, y: scale)
+                .translatedBy(x: -picture.extent.midX, y: -picture.extent.midY))
+            filled = large.cropped(to: area)
+        }
+        var crop = Adjustments()
+        crop.crop = a.crop
+        return frame(filled, crop, applyCrop: applyCrop)
+    }
+
+    /// Soft edges like hair still show the old background. Takes its color out of them, so no fringe remains.
+    private static func cleaned(_ image: CIImage, mask: CIImage, unit: Double, extent: CGRect) -> CIImage {
+        let hole = CIFilter.blendWithMask()
+        hole.inputImage = CIImage.empty()
+        hole.backgroundImage = image
+        hole.maskImage = mask
+        let old = (hole.outputImage ?? image).clampedToExtent().applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: unit * 0.004])
+            .applyingFilter("CIColorMatrix", parameters: ["inputAVector": CIVector(x: 0, y: 0, z: 0, w: 0), "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: 1)]).cropped(to: extent)
+        return Detail.withoutFringe(image, old: old, mask: mask)
+    }
+
+    /// The mask is smaller than the photo. Smooths its steps and moves the edge slightly into the subject, where nothing of the old background shows.
+    private static func tightened(_ mask: CIImage, unit: Double, extent: CGRect) -> CIImage {
+        mask.clampedToExtent().applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: unit * 0.0009]).cropped(to: extent)
+            .applyingFilter("CIColorMatrix", parameters: ["inputRVector": CIVector(x: 1.7, y: 0, z: 0), "inputGVector": CIVector(x: 0, y: 1.7, z: 0), "inputBVector": CIVector(x: 0, y: 0, z: 1.7),
+                                                          "inputBiasVector": CIVector(x: -0.65, y: -0.65, z: -0.65, w: 0)])
+            .applyingFilter("CIColorClamp")
+    }
+
+    /// The outline of the subject, soft and moved down to the right, darkens the new background.
+    private static func shaded(_ background: CIImage, mask: CIImage, strength: Double, unit: Double, extent: CGRect) -> CIImage {
+        guard strength > 0 else { return background }
+        // At the border of the photo the subject continues outside of it.
+        let outline = mask.clampedToExtent().transformed(by: CGAffineTransform(translationX: unit * 0.012, y: -unit * 0.012))
+            .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: unit * 0.018]).cropped(to: extent)
+        let blend = CIFilter.blendWithMask()
+        blend.inputImage = background.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: -1.8 * strength / 100])
+        blend.backgroundImage = background
+        blend.maskImage = outline
+        return blend.outputImage ?? background
+    }
+
+    private static func separated(_ image: CIImage, _ a: Adjustments, mask: CIImage, backdrop: CIImage?, unit: Double, extent: CGRect) -> CIImage {
         func brightened(_ image: CIImage, _ stops: Double) -> CIImage {
             stops == 0 ? image : image.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: stops])
         }
-        var background = image
-        if a.backgroundBlur > 0 {
+        let mask = backdrop == nil ? mask : tightened(mask, unit: unit, extent: extent)
+        var background = backdrop ?? image
+        if backdrop != nil, a.backgroundBlur > 0 {
+            background = background.clampedToExtent().applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: a.backgroundBlur / 100 * unit * 0.012]).cropped(to: extent)
+        } else if a.backgroundBlur > 0 {
             // Cut the subject out first, otherwise its colors bleed into the background as a halo.
             let hole = CIFilter.blendWithMask()
             hole.inputImage = CIImage.empty()
@@ -111,9 +163,11 @@ public enum Renderer {
         if a.backgroundSaturation != 0 {
             background = background.applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 1 + a.backgroundSaturation / 100])
         }
+        background = brightened(background, a.backgroundExposure)
+        if let backdrop = a.backdrop { background = shaded(background, mask: mask, strength: backdrop.shadow, unit: unit, extent: extent) }
         let blend = CIFilter.blendWithMask()
-        blend.inputImage = brightened(image, a.subjectExposure)
-        blend.backgroundImage = brightened(background, a.backgroundExposure)
+        blend.inputImage = brightened(backdrop == nil ? image : cleaned(image, mask: mask, unit: unit, extent: extent), a.subjectExposure)
+        blend.backgroundImage = background
         blend.maskImage = mask
         return blend.outputImage ?? image
     }

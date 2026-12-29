@@ -59,7 +59,7 @@ private struct CullPhoto: View {
     /// Real pixels, loaded only while zoomed in.
     @State private var full: CIImage?
 
-    private struct AidsKey: Equatable { var id: String; var needsMask: Bool; var needsFaces: Bool; var strengths: [String: Double] }
+    private struct AidsKey: Equatable { var id: String; var needsMask: Bool; var needsFaces: Bool; var backdrop: String?; var strengths: [String: Double] }
     private struct FullKey: Equatable { var id: String; var zoomed: Bool }
 
     var body: some View {
@@ -97,14 +97,14 @@ private struct CullPhoto: View {
 
     private var aidsKey: AidsKey {
         let adjustments = model.edit(photo.id).adjustments
-        return AidsKey(id: photo.id, needsMask: adjustments.needsMask, needsFaces: adjustments.needsFaces,
+        return AidsKey(id: photo.id, needsMask: adjustments.needsMask, needsFaces: adjustments.needsFaces, backdrop: adjustments.backdrop?.image,
                        strengths: ProjectEngine.strengths(model.data.faces[photo.id] ?? [], people: model.data.people))
     }
 
     /// Culling shows the finished look, not the flat file.
     private func styled(_ image: CIImage?) -> CIImage? {
         guard let image, let edit = model.data.edits[photo.id], !edit.adjustments.isNeutral else { return image }
-        return Renderer.render(aids.retouched(image, edit.adjustments), edit.adjustments, mask: aids.mask, applyCrop: false)
+        return Renderer.render(aids.retouched(image, edit.adjustments), edit.adjustments, mask: aids.mask, backdrop: aids.backdrop, applyCrop: false)
     }
 
     private func loadFull() async {

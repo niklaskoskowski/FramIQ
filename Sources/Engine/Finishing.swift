@@ -5,9 +5,13 @@ import Foundation
 public struct RenderAids: Sendable {
     public var mask: CIImage?
     public var faces: FaceMap?
+    /// Picture for behind the subject.
+    public var backdrop: CIImage?
     /// Percent per face.
     public var strengths: [String: Double]
-    public init(mask: CIImage? = nil, faces: FaceMap? = nil, strengths: [String: Double] = [:]) { self.mask = mask; self.faces = faces; self.strengths = strengths }
+    public init(mask: CIImage? = nil, faces: FaceMap? = nil, backdrop: CIImage? = nil, strengths: [String: Double] = [:]) {
+        self.mask = mask; self.faces = faces; self.backdrop = backdrop; self.strengths = strengths
+    }
     public static let none = RenderAids()
     public func retouched(_ image: CIImage, _ a: Adjustments) -> CIImage { Retoucher.apply(to: image, a, map: faces, strengths: strengths) }
 }
@@ -41,8 +45,26 @@ extension ProjectEngine {
     public func aids(for photoID: String, _ a: Adjustments, _ snapshot: ProjectStore.Snapshot) async throws -> RenderAids {
         let faces = snapshot.faces[photoID] ?? []
         return RenderAids(mask: a.needsMask ? try await mask(for: photoID) : nil, faces: a.needsFaces ? await faceMap(for: photoID, faces: faces) : nil,
-                          strengths: Self.strengths(faces, people: snapshot.people))
+                          backdrop: a.backdrop?.image.flatMap(backdrop), strengths: Self.strengths(faces, people: snapshot.people))
     }
+
+    // MARK: New backgrounds
+
+    /// Copies a picture into the project, so it stays usable when the original moves. Returns its file name.
+    public func addBackdrop(_ file: URL) throws -> String {
+        guard let picture = EmbeddedPreview.load(file, maxPixel: 6000) else { throw DevelopError.unsupported }
+        let name = "\(UUID().uuidString).jpg"
+        try FileManager.default.createDirectory(at: store.backdropsURL, withIntermediateDirectories: true)
+        guard let target = CGImageDestinationCreateWithURL(store.backdropsURL.appending(path: name) as CFURL, "public.jpeg" as CFString, 1, nil) else { throw CocoaError(.fileWriteUnknown) }
+        CGImageDestinationAddImage(target, picture, [kCGImageDestinationLossyCompressionQuality: 0.92] as CFDictionary)
+        guard CGImageDestinationFinalize(target) else { throw CocoaError(.fileWriteUnknown) }
+        return name
+    }
+
+    public func backdrop(_ name: String) -> CIImage? { Self.isBackdropName(name) ? CIImage(contentsOf: store.backdropsURL.appending(path: name)) : nil }
+
+    /// Edits can come from a project file of someone else, so the name must not lead anywhere else.
+    static func isBackdropName(_ name: String) -> Bool { name.hasSuffix(".jpg") && UUID(uuidString: String(name.dropLast(4))) != nil }
 
     /// How strongly each face is retouched, as set for the person.
     public static func strengths(_ faces: [Face], people: [String: Person]) -> [String: Double] {

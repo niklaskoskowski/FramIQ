@@ -43,6 +43,8 @@ public struct ProjectFile: Codable, Sendable {
     public var folders: [Folder]
     public var photos: [Item]
     public var luts: [LUT]
+    /// Pictures for behind the subject, by file name.
+    public var backdrops: [String: Data]?
 }
 
 // MARK: Reading and writing
@@ -83,6 +85,7 @@ extension ProjectFile {
         func isInside(_ path: String) -> Bool { !path.isEmpty && !path.hasPrefix("/") && !path.split(separator: "/").contains("..") }
         let folderIDs = Set(folders.map(\.id)), photoIDs = Set(photos.map(\.photo.id))
         let originals = Set(photos.filter { $0.photo.copyOf == nil }.map(\.photo.id))
+        guard (backdrops ?? [:]).keys.allSatisfy(ProjectEngine.isBackdropName) else { return false }
         guard photos.allSatisfy({ $0.photo.copyOf.map(originals.contains) ?? true }) else { return false }
         return folderIDs.count == folders.count && photoIDs.count == photos.count && photos.allSatisfy { item in
             UUID(uuidString: item.photo.id) != nil && folderIDs.contains(item.photo.sourceID)
@@ -104,6 +107,8 @@ extension ProjectEngine {
         func caption(_ id: String) -> Caption? {
             snapshot.captions[id].flatMap { $0.mentions(names) ? nil : $0 }
         }
+        let used = Set(snapshot.edits.values.compactMap(\.adjustments.backdrop?.image)).filter(Self.isBackdropName)
+        let backdrops = Dictionary(uniqueKeysWithValues: used.compactMap { name in (try? Data(contentsOf: store.backdropsURL.appending(path: name))).map { (name, $0) } })
         return ProjectFile(
             name: store.url.deletingPathExtension().lastPathComponent, savedAt: .now, projectPath: store.url.path, info: info,
             folders: snapshot.sources.values.sorted { $0.path < $1.path }.map {
@@ -112,7 +117,8 @@ extension ProjectEngine {
             photos: snapshot.photos.map { .init(photo: $0, decision: snapshot.decisions[$0.id], edit: snapshot.edits[$0.id], caption: caption($0.id)) },
             luts: snapshot.luts.compactMap { record in
                 (try? String(contentsOf: store.lutsURL.appending(path: record.fileName), encoding: .utf8)).map { .init(record: record, cube: $0) }
-            })
+            },
+            backdrops: backdrops.isEmpty ? nil : backdrops)
     }
 
     /// Writes the project file and remembers where it is.
@@ -142,6 +148,10 @@ extension ProjectEngine {
             try lut.cube.write(to: target, atomically: true, encoding: .utf8)
             _ = try ColorCube(contentsOf: target)
             return record
+        }
+        if let backdrops = file.backdrops, !backdrops.isEmpty {
+            try FileManager.default.createDirectory(at: store.backdropsURL, withIntermediateDirectories: true)
+            for (name, data) in backdrops { try data.write(to: store.backdropsURL.appending(path: name)) }
         }
         try store.restore(info: info, sources: sources, photos: file.photos.map(\.photo), decisions: file.photos.compactMap(\.decision),
                           edits: file.photos.compactMap(\.edit), luts: luts)

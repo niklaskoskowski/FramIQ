@@ -23,6 +23,11 @@ enum Detail {
         return (decode.apply(extent: extent, arguments: [result]) ?? result).cropped(to: extent)
     }
 
+    /// A soft edge is a mix of subject and background. With the background known, the color of the subject follows.
+    static func withoutFringe(_ image: CIImage, old: CIImage, mask: CIImage) -> CIImage {
+        kernel("separatedEdge")?.apply(extent: image.extent, arguments: [image, old, mask]) ?? image
+    }
+
     static func clipping(_ image: CIImage) -> CIImage { kernel("clipped")?.apply(extent: image.extent, arguments: [image]) ?? image }
 
     private static func kernel(_ name: String) -> CIColorKernel? { all.first { $0.name == name } as? CIColorKernel }
@@ -32,6 +37,14 @@ enum Detail {
         [[stitchable]] float4 encoded(coreimage::sample_t image) { return float4(sign(image.rgb) * pow(abs(image.rgb), 1.0 / 2.2), image.a); }
         [[stitchable]] float4 decoded(coreimage::sample_t image) { return float4(sign(image.rgb) * pow(abs(image.rgb), 2.2), image.a); }
         static float brightness(float3 color) { return dot(color, float3(0.2126, 0.7152, 0.0722)); }
+
+        [[stitchable]] float4 separatedEdge(coreimage::sample_t image, coreimage::sample_t old, coreimage::sample_t mask) {
+            float share = clamp(mask.r, 0.0, 1.0);
+            if (share > 0.995 || share < 0.005) return image;
+            float3 own = (image.rgb - (1 - share) * old.rgb) / max(share, 0.35);
+            // The estimate gets unsure where little of the subject is left.
+            return float4(clamp(mix(image.rgb, own, smoothstep(0.05, 0.4, share)), 0.0, max(image.rgb * 2, float3(0.02))), image.a);
+        }
 
         // Averages neighbors that look alike. Brightness and color are weighed apart, because colored noise bothers more and carries less detail.
         [[stitchable]] float4 denoised(coreimage::sampler image, float step, float light, float hue, coreimage::destination dest) {

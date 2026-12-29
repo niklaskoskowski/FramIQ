@@ -108,6 +108,7 @@ final class EditSession {
     @ObservationIgnored private var isLog = false
     @ObservationIgnored private var lut: (id: String, prepared: PreparedLUT)?
     @ObservationIgnored private var aids = RenderAids.none
+    @ObservationIgnored private var backdropName: String?
     @ObservationIgnored private var faces: [Face] = []
     @ObservationIgnored private var faceTask: Task<Void, Never>?
     @ObservationIgnored private var maskTask: Task<Void, Never>?
@@ -126,7 +127,7 @@ final class EditSession {
             output = nil; opened = nil; histogram = nil
             maskTask?.cancel()
             faceTask?.cancel()
-            aids = .none; maskTask = nil; faceTask = nil; hasNoSubject = false; cast = nil
+            aids = .none; backdropName = nil; maskTask = nil; faceTask = nil; hasNoSubject = false; cast = nil
             tool = .none; maskID = nil; showsMask = nil; full = nil
             faces = model.data.faces[photo.id] ?? []
             if let height = faces.filter(\.isMain).map(\.rect.height).max() { spotRadius = min(max(height * 0.02, 0.002), 0.02) }
@@ -182,6 +183,7 @@ final class EditSession {
     private func prepare(_ model: AppModel) {
         prepareMask(model)
         prepareFaces(model)
+        if backdropName != draft.backdrop?.image { backdropName = draft.backdrop?.image; aids.backdrop = backdropName.flatMap { model.engine?.backdrop($0) } }
 
         guard let id = draft.lutID, let record = model.data.luts.first(where: { $0.id == id }) else { lut = nil; return }
         if lut?.id != id { lut = (try? model.engine?.cube(for: record)).map { (id, PreparedLUT($0, input: record.input)) } }
@@ -350,6 +352,7 @@ private struct EditInspector: View {
     @Environment(AppModel.self) private var model
     let session: EditSession
     @State private var band = HueBand.red
+    @State private var colorCommit: Task<Void, Never>?
     @State private var tone = \Grading.shadows
     @State private var newLUTInput = LUTInput.rec709
 
@@ -426,9 +429,30 @@ private struct EditInspector: View {
             maskSection
             Section("Retusche") {
                 if session.hasFaces {
+                    LabeledContent("Alle Gesichter") {
+                        Menu("Vorgabe") {
+                            Button("Dezent") { retouch(.light) }
+                            Button("Deutlich") { retouch(.strong) }
+                            Divider()
+                            Button("Zurücksetzen") { retouch(nil) }.disabled(!session.draft.needsFaces)
+                        }
+                        .fixedSize()
+                    }
                     slider("Haut glätten", \.skinSmoothing, in: 0...100)
+                    slider("Licht ausgleichen", \.retouch.dodgeBurn, in: 0...100).help("Gleicht helle und dunkle Stellen der Haut aus, ohne ihre Farbe zu ändern.")
+                    slider("Glanz", \.retouch.shine, in: 0...100)
+                    slider("Rötungen", \.retouch.redness, in: 0...100)
+                    slider("Augenringe", \.retouch.darkCircles, in: 0...100)
                     slider("Augen aufhellen", \.eyeBrightness, in: 0...100)
+                    slider("Augenweiß", \.retouch.eyeWhites, in: 0...100)
                     slider("Zähne aufhellen", \.teethWhitening, in: 0...100)
+                    DisclosureGroup("Falten und Hals") {
+                        slider("Stirnfalten", \.retouch.foreheadLines, in: 0...100)
+                        slider("Zornesfalte", \.retouch.frownLines, in: 0...100)
+                        slider("Lachfalten", \.retouch.eyeLines, in: 0...100)
+                        slider("Halsfalten", \.retouch.neckLines, in: 0...100)
+                        slider("Hals angleichen", \.retouch.neckTone, in: 0...100).help("Gleicht die Farbe des Halses an das Gesicht an.")
+                    }
                     Button(session.isSearchingSpots ? "Flecken werden gesucht …" : "Flecken im Gesicht suchen") { session.searchSpots(model) }.disabled(session.isSearchingSpots)
                 }
                 @Bindable var session = session
@@ -443,6 +467,17 @@ private struct EditInspector: View {
             }
             Section("Motiv und Hintergrund") {
                 if session.hasNoSubject { Text("Kein Motiv gefunden").foregroundStyle(.secondary) }
+                Picker("Hintergrund", selection: backdropKind) {
+                    Text("Original").tag(BackdropKind.original)
+                    Text("Farbe").tag(BackdropKind.color)
+                    if session.draft.backdrop?.image != nil { Text("Bild").tag(BackdropKind.picture) }
+                    Divider()
+                    Text(session.draft.backdrop?.image == nil ? "Bild wählen …" : "Anderes Bild wählen …").tag(BackdropKind.choose)
+                }
+                if let backdrop = session.draft.backdrop {
+                    if backdrop.image == nil { ColorPicker("Farbe", selection: backdropColor, supportsOpacity: false) }
+                    slider("Schatten", \.backdropShadow, in: 0...100, neutral: 40)
+                }
                 slider("Motiv aufhellen", \.subjectExposure, in: -2...2, digits: 2)
                 slider("Hintergrund aufhellen", \.backgroundExposure, in: -2...2, digits: 2)
                 slider("Hintergrund unscharf", \.backgroundBlur, in: 0...100)
@@ -585,6 +620,40 @@ private struct EditInspector: View {
         Binding { session.draft[keyPath: path] } set: { value in
             session.change(model) { $0[keyPath: path] = value }
             session.commit(label, model)
+        }
+    }
+
+    private func retouch(_ amount: Retouch.Amount?) {
+        session.change(model) { a in
+            if let amount { a = a.retouched(amount) } else { a = a.taking([.retouch], from: .neutral) }
+        }
+        session.commit("Retusche", model)
+    }
+
+    private enum BackdropKind { case original, color, picture, choose }
+    private var backdropKind: Binding<BackdropKind> {
+        Binding { session.draft.backdrop.map { $0.image == nil ? .color : .picture } ?? .original } set: { kind in
+            var new = session.draft.backdrop ?? Backdrop()
+            switch kind {
+            case .original: session.change(model) { $0.backdrop = nil }
+            case .color: new.image = nil; session.change(model) { $0.backdrop = new }
+            case .picture: return
+            case .choose:
+                guard let name = model.importBackdrop() else { return }
+                new.image = name
+                session.change(model) { $0.backdrop = new }
+            }
+            session.commit("Hintergrund", model)
+        }
+    }
+
+    private var backdropColor: Binding<Color> {
+        Binding { session.draft.backdrop.map { Color(.sRGB, red: $0.red, green: $0.green, blue: $0.blue) } ?? .gray } set: { color in
+            guard let parts = NSColor(color).usingColorSpace(.sRGB) else { return }
+            session.change(model) { $0.backdrop?.red = parts.redComponent; $0.backdrop?.green = parts.greenComponent; $0.backdrop?.blue = parts.blueComponent }
+            colorCommit?.cancel()
+            // The color panel sends every step of a drag. One of them is enough for undo.
+            colorCommit = Task { if (try? await Task.sleep(for: .milliseconds(500))) != nil { session.commit("Hintergrund", model) } }
         }
     }
 

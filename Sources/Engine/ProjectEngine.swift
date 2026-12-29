@@ -205,7 +205,7 @@ public final class ProjectEngine: Sendable {
         /// The photo before any edit, for the white balance and for painted areas.
         public func unedited(_ adjustments: Adjustments) -> CIImage { base(adjustments) }
         public func render(_ adjustments: Adjustments, lut: PreparedLUT?, aids: RenderAids = .none, applyCrop: Bool = true) -> CIImage {
-            Renderer.render(aids.retouched(base(adjustments), adjustments), adjustments, look: look, lut: lut, mask: aids.mask, applyCrop: applyCrop)
+            Renderer.render(aids.retouched(base(adjustments), adjustments), adjustments, look: look, lut: lut, mask: aids.mask, backdrop: aids.backdrop, applyCrop: applyCrop)
         }
     }
 
@@ -290,6 +290,8 @@ public final class ProjectEngine: Sendable {
         if let id = preset.adjustments.lutID, let record = try store.snapshot().luts.first(where: { $0.id == id }) {
             preset.lut = .init(record: record, cube: try String(contentsOf: store.lutsURL.appending(path: record.fileName), encoding: .utf8))
         } else { preset.adjustments.lutID = nil }
+        // The picture belongs to the project. Elsewhere its color is used.
+        preset.adjustments.backdrop?.image = nil
         return preset
     }
 

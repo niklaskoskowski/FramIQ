@@ -220,6 +220,26 @@ import Testing
         #expect(after.undoLabel == "Look")
     }
 
+    @Test func backgroundPicturesTravelWithTheProjectFile() async throws {
+        let engine = ProjectEngine(store: try .create(at: project)), file = folder.appending(path: "Test.iq")
+        try engine.addFolder(photos)
+        let photo = try #require(engine.store.snapshot().photos.first { $0.rawPath == nil }), source = try #require(engine.store.snapshot().sources[photo.sourceID])
+        let name = try engine.addBackdrop(source.url.appending(path: photo.primaryPath))
+        var edit = Edit(photoID: photo.id); edit.adjustments.backdrop = Backdrop(image: name)
+        try engine.store.apply("Hintergrund", edits: [edit])
+        try engine.saveProjectFile(to: file)
+        let restored = try ProjectEngine.restore(ProjectFile(contentsOf: file), from: file, to: folder.appending(path: "Copy.framiq"))
+        #expect(try restored.store.snapshot().edits[photo.id]?.adjustments.backdrop?.image == name && restored.backdrop(name) != nil)
+        // A file name from outside must not lead out of the project.
+        #expect(engine.backdrop("../project.sqlite") == nil)
+        var bad = try ProjectFile(contentsOf: file)
+        bad.backdrops = ["../../evil.jpg": Data([1])]
+        try bad.write(to: file)
+        #expect(throws: ProjectFileError.self) { try ProjectFile(contentsOf: file) }
+        // Presets work in every project, so they keep only the color.
+        #expect(try engine.preset(named: "A", parts: [.subject], from: edit.adjustments).adjustments.backdrop?.image == nil)
+    }
+
     @Test func copiesSurviveTheProjectFileAndExportOnce() async throws {
         let engine = ProjectEngine(store: try .create(at: project)), file = folder.appending(path: "Test.iq")
         try engine.addFolder(photos)

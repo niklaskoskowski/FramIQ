@@ -526,6 +526,30 @@ struct MaskTests {
         #expect(try pixel(result, x: 40, y: 100)[0] > 200)
     }
 
+    @Test func putsAColorOrAPictureBehindTheSubject() throws {
+        let picture = solid(0.9, 0.1, 0.1, width: 100, height: 200).composited(over: solid(0.2, 0.2, 0.8, width: 200, height: 200))
+        var a = Adjustments()
+        a.backdrop = Backdrop(red: 0.5, green: 0.5, blue: 0.5, shadow: 0)
+        var result = Renderer.render(picture, a, mask: mask)
+        #expect(try pixel(result, x: 40, y: 100)[0] > 200)
+        #expect(try pixel(result, x: 180, y: 100).allSatisfy { abs($0 - 128) <= 2 })
+        // Nothing of the old background remains at the edge.
+        #expect(try stride(from: 90, to: 125, by: 1).allSatisfy { x in try pixel(result, x: x, y: 100)[2] < 140 })
+        a.backdrop?.shadow = 100
+        result = Renderer.render(picture, a, mask: mask)
+        #expect(try pixel(result, x: 102, y: 100)[1] < pixel(result, x: 190, y: 100)[1] - 15)
+        // Without a subject the photo stays as it is.
+        #expect(try pixel(Renderer.render(picture, a), x: 180, y: 100)[2] > 180)
+        // The picture fills the photo and stays in place when it is cropped.
+        let wide = solid(0, 0.8, 0, width: 300, height: 100).composited(over: solid(0.8, 0.8, 0, width: 600, height: 100))
+        a.backdrop = Backdrop(image: "x.jpg", shadow: 0)
+        result = Renderer.render(picture, a, mask: mask, backdrop: wide)
+        #expect(result.extent == picture.extent)
+        #expect(try pixel(result, x: 180, y: 100)[0] > 180)
+        a.crop = UnitRect(x: 0.5, y: 0, width: 0.5, height: 1)
+        #expect(try pixel(Renderer.render(picture, a, mask: mask, backdrop: wide), x: 80, y: 100) == pixel(result, x: 180, y: 100))
+    }
+
     @Test func readsEditsFromOlderVersions() throws {
         let old = try JSONDecoder().decode(Adjustments.self, from: Data(#"{"exposure":1.5,"contrast":10}"#.utf8))
         #expect(old.exposure == 1.5 && old.backgroundBlur == 0 && old.bands.count == 8)
