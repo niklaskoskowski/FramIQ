@@ -24,6 +24,54 @@ struct RetouchTests {
         return FaceMap(parts: [.init(faceID: "a", height: 1, area: .full, skin: white, eyes: black)])
     }
 
+    /// Dark ground with a bright line, and a red disc on top of both.
+    private func street(_ size: Int, disc: Bool = true) -> CGImage {
+        let unit = Double(size) / 120
+        return skin(size) { x, y in
+            if disc, isInDisc(x, y, Int(60 * unit), Int(60 * unit), Int(9 * unit)) { return SIMD3(0.9, 0.1, 0.1) }
+            let grain = 0.03 * Double((x * 7 + y * 13) % 5) / 5, light = 0.1 * Double(x) / Double(size)
+            return abs(Double(y) - 60 * unit) < 3 * unit ? SIMD3(0.85, 0.85, 0.85) : SIMD3(0.25, 0.27, 0.3) + grain + light
+        }
+    }
+    private func mark(_ size: Int, _ radius: Int) -> CGImage {
+        FaceMap.image((0..<size * size).map { isInDisc($0 % size, $0 / size, size / 2, size / 2, radius) ? 1 : 0 }, size, size)!
+    }
+
+    @Test func removedObjectsAreCoveredWithTheirSurroundings() throws {
+        let picture = street(120), clean = PixelGrid(street(120, disc: false))!
+        let removal = try #require(ObjectRemover.find(in: picture, painted: mark(120, 11)))
+        #expect(removal.parts.count == 1 && removal.failures == 0)
+        let after = pixels(ObjectRemover.apply(removal, to: CIImage(cgImage: picture)))
+        for y in 49...71 { for x in 49...71 { let c = after.color(x, y); #expect(c.r - c.g < 0.15, "red at \(x), \(y)") } }
+        // The line continues, the ground stays dark, and the light fits.
+        #expect(after.color(60, 60).g > 0.7 && after.color(60, 52).g < 0.45 && after.color(60, 68).g < 0.45)
+        #expect(abs(after.color(60, 52).g - clean.color(60, 52).g) < 0.06)
+        // Nothing else changes.
+        for (x, y) in [(10, 10), (60, 40), (90, 60), (40, 80)] { #expect(abs(after.color(x, y).g - PixelGrid(picture)!.color(x, y).g) < 0.012) }
+
+        // The same places are used in the large photo, so the export looks like the preview.
+        let large = pixels(ObjectRemover.apply(removal, to: CIImage(cgImage: street(480))))
+        #expect(large.color(240, 240).g > 0.7 && large.color(240, 208).g < 0.45 && large.color(230, 250).r < 0.9 && large.color(250, 225).r < 0.5)
+        // And they are the same every time.
+        let again = try #require(ObjectRemover.find(in: picture, painted: mark(120, 11))), second = pixels(ObjectRemover.apply(again, to: CIImage(cgImage: picture)))
+        for i in 50..<70 { #expect(second.color(i, i).g == after.color(i, i).g) }
+    }
+
+    @Test func placesAtTheEdgeOfThePhotoStayBright() throws {
+        // A dark pole that ends at the top of the photo.
+        let picture = skin(120) { x, y in abs(x - 60) < 3 && y < 40 ? SIMD3(0.2, 0.2, 0.2) : SIMD3(0.95, 0.95, 0.95) }
+        let painted = FaceMap.image((0..<120 * 120).map { abs($0 % 120 - 60) < 5 && $0 / 120 < 43 ? 1 : 0 }, 120, 120)!
+        let after = pixels(ObjectRemover.apply(try #require(ObjectRemover.find(in: picture, painted: painted)), to: CIImage(cgImage: picture)))
+        for y in 0..<50 { #expect(after.color(60, y).g > 0.93, "\(y)") }
+    }
+
+    @Test func removingEverythingIsReported() throws {
+        let nothing = try #require(ObjectRemover.find(in: street(60), painted: mark(60, 0).cropping(to: CGRect(x: 0, y: 0, width: 20, height: 20))!))
+        #expect(nothing.isEmpty && nothing.failures == 0)
+        let all = try #require(ObjectRemover.find(in: street(60), painted: mark(60, 50)))
+        #expect(all.isEmpty && all.failures == 1)
+    }
+
     @Test func neutralSettingsReturnTheSamePicture() {
         let image = CIImage(cgImage: skin())
         #expect(Retoucher.apply(to: image, .neutral, map: map(200)) === image)

@@ -33,7 +33,8 @@ let package = Package(
             "ImportKit", "AnalysisKit", "DevelopKit", "ExportKit", "PeopleKit", "RetouchKit", "CaptionKit", "StyleKit", "WebServer", "SiteKit",
         ]),
         .target(name: "PeopleKit", dependencies: ["FramIQCore"]),
-        .target(name: "RetouchKit", dependencies: ["FramIQCore"]),
+        // Covering removed objects takes minutes without optimization, also in tests.
+        .target(name: "RetouchKit", dependencies: ["FramIQCore"], swiftSettings: [.unsafeFlags(["-O"], .when(configuration: .debug))]),
         .target(name: "CaptionKit", dependencies: ["FramIQCore", "AnalysisKit"]),
         .target(name: "StyleKit", dependencies: ["FramIQCore", "CullingKit"]),
         .target(name: "WebServer", dependencies: ["FramIQCore", .product(name: "Hummingbird", package: "hummingbird")], resources: [.copy("Resources")]),

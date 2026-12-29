@@ -59,7 +59,7 @@ private struct CullPhoto: View {
     /// Real pixels, loaded only while zoomed in.
     @State private var full: CIImage?
 
-    private struct AidsKey: Equatable { var id: String; var needsMask: Bool; var needsFaces: Bool; var backdrop: String?; var strengths: [String: Double] }
+    private struct AidsKey: Equatable { var id: String; var needsMask: Bool; var needsFaces: Bool; var backdrop: String?; var strengths: [String: Double]; var removals: [BrushStroke] }
     private struct FullKey: Equatable { var id: String; var zoomed: Bool }
 
     var body: some View {
@@ -85,7 +85,7 @@ private struct CullPhoto: View {
             .task(id: aidsKey) {
                 aids = .none
                 let adjustments = model.edit(photo.id).adjustments
-                guard adjustments.needsMask || adjustments.needsFaces, let engine = model.engine else { return }
+                guard adjustments.needsMask || adjustments.needsFaces || !adjustments.removals.isEmpty, let engine = model.engine else { return }
                 if let found = try? await engine.aids(for: photo.id, adjustments, model.data), !Task.isCancelled { aids = found }
             }
             .task(id: FullKey(id: photo.id, zoomed: model.viewport.isZoomed)) {
@@ -98,13 +98,13 @@ private struct CullPhoto: View {
     private var aidsKey: AidsKey {
         let adjustments = model.edit(photo.id).adjustments
         return AidsKey(id: photo.id, needsMask: adjustments.needsMask, needsFaces: adjustments.needsFaces, backdrop: adjustments.backdrop?.image,
-                       strengths: ProjectEngine.strengths(model.data.faces[photo.id] ?? [], people: model.data.people))
+                       strengths: ProjectEngine.strengths(model.data.faces[photo.id] ?? [], people: model.data.people), removals: adjustments.removals)
     }
 
     /// Culling shows the finished look, not the flat file.
     private func styled(_ image: CIImage?) -> CIImage? {
         guard let image, let edit = model.data.edits[photo.id], !edit.adjustments.isNeutral else { return image }
-        return Renderer.render(aids.retouched(image, edit.adjustments), edit.adjustments, mask: aids.mask, backdrop: aids.backdrop, applyCrop: false)
+        return Renderer.render(aids.retouched(image, edit.adjustments), edit.adjustments, mask: aids.subject(edit.adjustments), backdrop: aids.backdrop, applyCrop: false)
     }
 
     private func loadFull() async {

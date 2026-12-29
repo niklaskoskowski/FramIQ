@@ -190,6 +190,28 @@ import Testing
         }
     }
 
+    @Test func removedObjectsAreMissingEverywhere() async throws {
+        let engine = ProjectEngine(store: try .create(at: project)), target = folder.appending(path: "export")
+        try engine.addFolder(photos)
+        let photo = try #require(try engine.store.snapshot().photos.first { $0.baseName == DemoShoot.single })
+        // The sun of the synthetic photo.
+        var edit = Edit(photoID: photo.id); edit.adjustments.removals = [BrushStroke(points: [0.15, 0.15], radius: 0.06, softness: 0)]
+        try engine.store.apply("Entfernen", edits: [edit])
+        // Without a preview nothing can cover it. Then the export must fail instead of showing it.
+        #expect(try await engine.export([photo.id], to: target, settings: ExportSettings(), mode: .maximum).count == 1)
+        try await engine.process(mode: .maximum)
+        #expect(try await engine.export([photo.id], to: target, settings: ExportSettings(), mode: .maximum).isEmpty)
+        let file = try #require(FileManager.default.contentsOfDirectory(at: target, includingPropertiesForKeys: nil).first)
+        for data in [try Data(contentsOf: file), try #require(try await engine.finishedJPEG(photo.id, longEdge: 400))] {
+            let source = try #require(CGImageSourceCreateWithData(data as CFData, nil)), image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+            let place = try #require(image.cropping(to: CGRect(x: Double(image.width) * 0.15, y: Double(image.height) * 0.15, width: 1, height: 1)))
+            var color = [UInt8](repeating: 0, count: 4)
+            let context = try #require(CGContext(data: &color, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+            context.draw(place, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            #expect(color[0] < 235, "still bright: \(color)")
+        }
+    }
+
     @Test(arguments: ExportSettings.Format.allCases) func writesEveryFormat(format: ExportSettings.Format) throws {
         var settings = ExportSettings()
         settings.format = format; settings.space = .displayP3

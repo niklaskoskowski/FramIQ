@@ -325,15 +325,17 @@ struct EditFinderTests {
 }
 
 struct PartTests {
-    @Test func takesOnlyTheChosenParts() {
+    @Test func takesOnlyTheChosenParts() throws {
         var look = Adjustments()
         look.exposure = 1; look.temperature = 20; look.sharpening = 40; look.brushes = [BrushMask()]; look.turn(clockwise: true); look.keepsLensErrors = true
         look.spots = [RetouchSpot(x: 0.5, y: 0.5, radius: 0.01, sourceX: 0.6, sourceY: 0.5)]
+        look.removals = [BrushStroke(points: [0.5, 0.5], radius: 0.02)]
+        #expect(try JSONDecoder().decode(Adjustments.self, from: JSONEncoder().encode(look)) == look)
         var own = Adjustments(); own.exposure = -1; own.contrast = 30
         let light = own.taking([.light], from: look)
         #expect(light.exposure == 1 && light.contrast == 0 && light.temperature == 0)
         let all = own.taking(Set(AdjustmentPart.allCases), from: look)
-        #expect(all.brushes.count == 1 && all.quarterTurns == 1 && all.spots.isEmpty && !all.keepsLensErrors)
+        #expect(all.brushes.count == 1 && all.quarterTurns == 1 && all.spots.isEmpty && all.removals.isEmpty && !all.keepsLensErrors)
         let copied = look.look(keepingFramingOf: own)
         #expect(copied.sharpening == 40 && copied.brushes.isEmpty && copied.quarterTurns == 0)
         #expect(Preset(name: "Test", parts: [.detail], adjustments: look).adjustments.exposure == 0)

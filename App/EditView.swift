@@ -14,7 +14,7 @@ struct EditView: View {
         VStack(spacing: 0) {
             PhotoCanvas(image: session.output, pixelWidth: session.pixelWidth(of: model.photo), viewport: $model.viewport, spots: session.shownSpots,
                         onPick: session.tool == .spots || session.tool == .whitePoint ? { session.pick($0, model) } : nil,
-                        brush: session.paintedMask == nil ? nil : session.brushRadius, onPaint: session.paintedMask == nil ? nil : { session.paint($0, $1, model) })
+                        brush: session.brush, onPaint: session.brush == nil ? nil : { session.paint($0, $1, model) })
                 .overlay {
                     if let error = session.error { ContentUnavailableView(error, systemImage: "exclamationmark.triangle") }
                     else if session.isLoading { ProgressView() }
@@ -88,7 +88,7 @@ final class EditSession {
     private(set) var hasNoSubject = false
     private(set) var cast: SkinCast?
     /// What a click or a stroke on the photo does. Meanwhile the whole photo is shown without crop.
-    enum Tool: Equatable { case none, spots, whitePoint, brush }
+    enum Tool: Equatable { case none, spots, whitePoint, brush, removal }
     var tool = Tool.none { didSet { if tool != oldValue { render() } } }
     var maskID: String?
     /// Share of the long edge.
@@ -101,6 +101,10 @@ final class EditSession {
     /// Share of the long edge.
     var spotRadius = 0.006
     private(set) var isSearchingSpots = false
+    /// Share of the long edge.
+    var removalRadius = 0.02
+    /// Painted, but not covered yet.
+    private var openRemoval: BrushStroke?
     var showsOriginal = false { didSet { render() } }
     @ObservationIgnored private var photoID: String?
     /// The photo in full size, while it is looked at closely.
@@ -112,6 +116,8 @@ final class EditSession {
     @ObservationIgnored private var faces: [Face] = []
     @ObservationIgnored private var faceTask: Task<Void, Never>?
     @ObservationIgnored private var maskTask: Task<Void, Never>?
+    @ObservationIgnored private var removalTask: Task<Void, Never>?
+    @ObservationIgnored private var searchedRemovals: [BrushStroke] = []
     @ObservationIgnored private var histogramTask: Task<Void, Never>?
 
     var hasCameraLook: Bool { opened?.look?.isReliable ?? false }
@@ -127,6 +133,8 @@ final class EditSession {
             output = nil; opened = nil; histogram = nil
             maskTask?.cancel()
             faceTask?.cancel()
+            removalTask?.cancel()
+            searchedRemovals = []; openRemoval = nil
             aids = .none; backdropName = nil; maskTask = nil; faceTask = nil; hasNoSubject = false; cast = nil
             tool = .none; maskID = nil; showsMask = nil; full = nil
             faces = model.data.faces[photo.id] ?? []
@@ -183,6 +191,7 @@ final class EditSession {
     private func prepare(_ model: AppModel) {
         prepareMask(model)
         prepareFaces(model)
+        prepareRemovals(model)
         if backdropName != draft.backdrop?.image { backdropName = draft.backdrop?.image; aids.backdrop = backdropName.flatMap { model.engine?.backdrop($0) } }
 
         guard let id = draft.lutID, let record = model.data.luts.first(where: { $0.id == id }) else { lut = nil; return }
@@ -212,6 +221,21 @@ final class EditSession {
         }
     }
 
+    private func prepareRemovals(_ model: AppModel) {
+        guard draft.removals != searchedRemovals, let photoID, let engine = model.engine else { return }
+        let strokes = draft.removals
+        searchedRemovals = strokes
+        removalTask?.cancel()
+        removalTask = Task {
+            let found = try? await engine.removal(for: photoID, strokes)
+            guard !Task.isCancelled else { return }
+            aids.removal = found
+            openRemoval = nil
+            render()
+            if let found, found.failures > 0 { model.alert = .init(title: "Eine Stelle konnte nicht gefüllt werden.", text: "Im Foto ist zu wenig übrig, das dort passt. Male eine kleinere Fläche aus.") }
+        }
+    }
+
     var hasFaces: Bool { faces.contains(where: \.isMain) }
 
     /// While a tool is in use, crop and straightening are left out, so every place can be reached.
@@ -235,6 +259,8 @@ final class EditSession {
 
     var mask: BrushMask? { draft.brushes.first { $0.id == maskID } ?? draft.brushes.last }
     var paintedMask: BrushMask? { tool == .brush ? mask : nil }
+    /// Size of the brush while something can be painted.
+    var brush: Double? { tool == .removal ? removalRadius : paintedMask == nil ? nil : brushRadius }
 
     func addMask(_ model: AppModel) {
         let new = BrushMask()
@@ -257,6 +283,7 @@ final class EditSession {
 
     func paint(_ point: CGPoint, _ phase: CanvasView.PaintPhase, _ model: AppModel) {
         guard let photo = model.photo else { return }
+        if tool == .removal { paintRemoval(point, phase, photo, model); return }
         let place = draft.original(x: point.x, y: point.y), radius = brushRadius, softness = brushSoftness, erases = erases != NSEvent.modifierFlags.contains(.option)
         switch phase {
         case .began:
@@ -266,12 +293,35 @@ final class EditSession {
                 $0.strokes.append(stroke)
             }
         case .moved:
-            guard let last = mask?.strokes.last?.points.suffix(2), last.count == 2 else { return }
-            let long = Double(max(photo.width, photo.height, 1))
-            // Fewer points look the same and keep the project small.
-            guard hypot((place.x - last[last.startIndex]) * Double(photo.width) / long, (place.y - last[last.startIndex + 1]) * Double(photo.height) / long) > radius * 0.12 else { return }
+            guard let last = mask?.strokes.last, isApart(place, from: last, in: photo) else { return }
             changeMask(model) { $0.strokes[$0.strokes.count - 1].add(x: place.x, y: place.y) }
         case .ended: commit("Maske", model)
+        }
+    }
+
+    /// Fewer points look the same and keep the project small.
+    private func isApart(_ place: (x: Double, y: Double), from stroke: BrushStroke, in photo: Photo) -> Bool {
+        guard let y = stroke.points.last, let x = stroke.points.dropLast().last else { return false }
+        let long = Double(max(photo.width, photo.height, 1))
+        return hypot((place.x - x) * Double(photo.width) / long, (place.y - y) * Double(photo.height) / long) > stroke.radius * 0.12
+    }
+
+    /// The object disappears when the stroke ends.
+    private func paintRemoval(_ point: CGPoint, _ phase: CanvasView.PaintPhase, _ photo: Photo, _ model: AppModel) {
+        let place = draft.original(x: point.x, y: point.y)
+        switch phase {
+        case .began:
+            openRemoval = BrushStroke(radius: removalRadius, softness: 0)
+            openRemoval?.add(x: place.x, y: place.y)
+            render()
+        case .moved:
+            guard let stroke = openRemoval, isApart(place, from: stroke, in: photo) else { return }
+            openRemoval?.add(x: place.x, y: place.y)
+            render()
+        case .ended:
+            guard let stroke = openRemoval else { return }
+            change(model) { $0.removals.append(stroke) }
+            commit("Entfernen", model)
         }
     }
 
@@ -318,6 +368,7 @@ final class EditSession {
         let image = opened.render(shown, lut: lut, aids: aids), source = full ?? opened
         var visible = full?.render(shown, lut: lut, aids: aids) ?? image
         if let mask = paintedMask, showsMask ?? !mask.hasEffect { visible = Renderer.showing(mask, on: visible, base: source.unedited(shown), shown) }
+        if let openRemoval, !showsOriginal { var mark = BrushMask(); mark.strokes = [openRemoval]; visible = Renderer.showing(mark, on: visible, base: source.unedited(shown), shown) }
         output = showsClipping ? Renderer.showingClipping(visible) : visible
         histogramTask?.cancel()
         histogramTask = Task {
@@ -427,6 +478,7 @@ private struct EditInspector: View {
                 slider("Entrauschen", \.noiseReduction, in: 0...100)
             }
             maskSection
+            removalSection
             Section("Retusche") {
                 if session.hasFaces {
                     LabeledContent("Alle Gesichter") {
@@ -573,6 +625,20 @@ private struct EditInspector: View {
                 }
             } else {
                 Button("Maske malen") { session.addMask(model) }.help("Eine Fläche ausmalen und nur dort ändern")
+            }
+        }
+    }
+
+    @ViewBuilder private var removalSection: some View {
+        @Bindable var session = session
+        Section("Gegenstände entfernen") {
+            Toggle("Auf dem Foto ausmalen", isOn: tool(.removal))
+                .help("Male den Gegenstand mit seinem Schatten aus. Die Stelle wird mit passenden Teilen des Fotos gefüllt.")
+            if session.tool == .removal { LabeledContent("Größe") { Slider(value: $session.removalRadius, in: 0.003...0.12).labelsHidden() } }
+            if !session.draft.removals.isEmpty {
+                LabeledContent("Entfernte Stellen") {
+                    Button("Zurücknehmen") { session.change(model) { $0.removals = [] }; session.commit("Entfernen", model) }
+                }
             }
         }
     }

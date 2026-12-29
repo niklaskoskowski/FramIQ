@@ -177,6 +177,8 @@ public struct Adjustments: Codable, Sendable, Hashable {
     public var retouch = Retouch()
     public var backdrop: Backdrop?
     public var spots: [RetouchSpot] = []
+    /// Painted places whose content disappears.
+    public var removals: [BrushStroke] = []
     /// Shows the photo as the lens drew it. Off by default, so lens errors are corrected wherever the lens is known.
     public var keepsLensErrors = false
 
@@ -208,7 +210,7 @@ public struct Adjustments: Codable, Sendable, Hashable {
     /// Everything except framing, painted areas and single spots, for copying a look to other photos.
     public func look(keepingFramingOf other: Adjustments) -> Adjustments { other.taking(AdjustmentPart.lookParts, from: self) }
 
-    /// Replaces some groups of settings. Covered spots and the lens correction always stay with their photo.
+    /// Replaces some groups of settings. Covered and removed things and the lens correction always stay with their photo.
     public func taking(_ parts: Set<AdjustmentPart>, from other: Adjustments) -> Adjustments {
         var copy = self
         func take<each Value>(_ paths: repeat WritableKeyPath<Adjustments, each Value>) { repeat copy[keyPath: each paths] = other[keyPath: each paths] }
@@ -286,7 +288,7 @@ extension Adjustments {
         try read(.subjectExposure, \.subjectExposure); try read(.backgroundExposure, \.backgroundExposure)
         try read(.backgroundSaturation, \.backgroundSaturation); try read(.backgroundBlur, \.backgroundBlur)
         try read(.skinSmoothing, \.skinSmoothing); try read(.eyeBrightness, \.eyeBrightness)
-        try read(.teethWhitening, \.teethWhitening); try read(.spots, \.spots)
+        try read(.teethWhitening, \.teethWhitening); try read(.spots, \.spots); try read(.removals, \.removals)
         try read(.retouch, \.retouch)
         backdrop = try values.decodeIfPresent(Backdrop.self, forKey: .backdrop)
         try read(.keepsLensErrors, \.keepsLensErrors)

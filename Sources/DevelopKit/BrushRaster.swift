@@ -4,12 +4,12 @@ import FramIQCore
 import Synchronization
 
 /// Turns brush strokes into a picture of amounts. Always the same size, so preview and export use the very same mask.
-enum BrushRaster {
+public enum BrushRaster {
     private static let longEdge = 1536.0
     private struct Key: Hashable { var strokes: [BrushStroke]; var width: Int; var height: Int }
     private static let cache = Mutex<[(key: Key, image: CGImage)]>([])
 
-    static func image(for strokes: [BrushStroke], width: Double, height: Double) -> CGImage? {
+    public static func image(for strokes: [BrushStroke], width: Double, height: Double) -> CGImage? {
         guard width > 0, height > 0 else { return nil }
         let scale = longEdge / max(width, height), key = Key(strokes: strokes, width: max(1, Int((width * scale).rounded())), height: max(1, Int((height * scale).rounded())))
         if let known = find(key) { return known }
@@ -53,7 +53,8 @@ enum BrushRaster {
         }
         var last: (x: Double, y: Double)?
         for index in stride(from: 0, to: stroke.points.count - 1, by: 2) {
-            let point = (x: stroke.points[index] * width, y: stroke.points[index + 1] * height)
+            // Far outside nothing shows, but the way there would take forever.
+            let point = (x: min(max(stroke.points[index], -1), 2) * width, y: min(max(stroke.points[index + 1], -1), 2) * height)
             if let last {
                 let distance = hypot(point.x - last.x, point.y - last.y), count = max(1, Int((distance / max(radius * 0.15, 1)).rounded(.up)))
                 for step in 1...count { dab(last.x + (point.x - last.x) * Double(step) / Double(count), last.y + (point.y - last.y) * Double(step) / Double(count)) }

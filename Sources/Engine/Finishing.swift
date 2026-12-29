@@ -9,11 +9,18 @@ public struct RenderAids: Sendable {
     public var backdrop: CIImage?
     /// Percent per face.
     public var strengths: [String: Double]
-    public init(mask: CIImage? = nil, faces: FaceMap? = nil, backdrop: CIImage? = nil, strengths: [String: Double] = [:]) {
-        self.mask = mask; self.faces = faces; self.backdrop = backdrop; self.strengths = strengths
+    public var removal: Removal?
+    public init(mask: CIImage? = nil, faces: FaceMap? = nil, backdrop: CIImage? = nil, strengths: [String: Double] = [:], removal: Removal? = nil) {
+        self.mask = mask; self.faces = faces; self.backdrop = backdrop; self.strengths = strengths; self.removal = removal
     }
     public static let none = RenderAids()
-    public func retouched(_ image: CIImage, _ a: Adjustments) -> CIImage { Retoucher.apply(to: image, a, map: faces, strengths: strengths) }
+    public func retouched(_ image: CIImage, _ a: Adjustments) -> CIImage { Retoucher.apply(to: removed(image, a), a, map: faces, strengths: strengths) }
+    /// The mask was made before something was removed. What covers it belongs to the subject only if its source does.
+    public func subject(_ a: Adjustments) -> CIImage? { mask.map { removed($0, a, keepsLight: false) } }
+    private func removed(_ image: CIImage, _ a: Adjustments, keepsLight: Bool = true) -> CIImage {
+        guard let removal, !a.removals.isEmpty else { return image }
+        return ObjectRemover.apply(removal, to: image, keepsLight: keepsLight)
+    }
 }
 
 actor FaceMapCache {
@@ -21,6 +28,20 @@ actor FaceMapCache {
     func map(for id: String) -> FaceMap? { known.first { $0.id == id }?.map }
     /// Only the latest ones: a map holds several masks.
     func keep(_ map: FaceMap, for id: String) { known.removeAll { $0.id == id }; known.append((id, map)); if known.count > 12 { known.removeFirst() } }
+}
+
+/// Searching what covers a removed object takes about a second, so the latest results are kept.
+actor RemovalCache {
+    private struct Key: Hashable { var photoID: String; var strokes: [BrushStroke] }
+    private var known: [(key: Key, task: Task<Removal?, Never>)] = []
+    func removal(for photoID: String, _ strokes: [BrushStroke], find: @escaping @Sendable () -> Removal?) async -> Removal? {
+        let key = Key(photoID: photoID, strokes: strokes)
+        if let task = known.first(where: { $0.key == key })?.task { return await task.value }
+        let task = Task.detached(priority: .userInitiated) { find() }
+        known.append((key, task))
+        if known.count > 24 { known.removeFirst() }
+        return await task.value
+    }
 }
 
 /// Finished JPEGs for the browser, so scrolling back does not compute them again.
@@ -45,7 +66,19 @@ extension ProjectEngine {
     public func aids(for photoID: String, _ a: Adjustments, _ snapshot: ProjectStore.Snapshot) async throws -> RenderAids {
         let faces = snapshot.faces[photoID] ?? []
         return RenderAids(mask: a.needsMask ? try await mask(for: photoID) : nil, faces: a.needsFaces ? await faceMap(for: photoID, faces: faces) : nil,
-                          backdrop: a.backdrop?.image.flatMap(backdrop), strengths: Self.strengths(faces, people: snapshot.people))
+                          backdrop: a.backdrop?.image.flatMap(backdrop), strengths: Self.strengths(faces, people: snapshot.people), removal: try await removal(for: photoID, a.removals))
+    }
+
+    /// What covers the painted places. It is found in the preview, so it is the same in every size.
+    public func removal(for photoID: String, _ strokes: [BrushStroke]) async throws -> Removal? {
+        guard !strokes.isEmpty else { return nil }
+        // Without it the object would silently be back in the export.
+        guard let preview = previews.load(photoID, .preview) else { throw ImportError.unreadable }
+        let found = await removals.removal(for: photoID, strokes) {
+            BrushRaster.image(for: strokes, width: Double(preview.width), height: Double(preview.height)).flatMap { ObjectRemover.find(in: preview, painted: $0) }
+        }
+        guard let found else { throw ImportError.unreadable }
+        return found
     }
 
     // MARK: New backgrounds
@@ -198,7 +231,7 @@ extension ProjectEngine {
         }
         let isSmall = longEdge <= PreviewStore.Size.thumbnail.rawValue && a.crop == .full
         guard let preview = previews.load(photoID, isSmall ? .thumbnail : .preview) else { return nil }
-        return Renderer.render(aids.retouched(CIImage(cgImage: preview), a), a, lut: lut, mask: aids.mask, backdrop: aids.backdrop)
+        return Renderer.render(aids.retouched(CIImage(cgImage: preview), a), a, lut: lut, mask: aids.subject(a), backdrop: aids.backdrop)
     }
 
     /// Small picture of a photo as it looks after editing, for grids and lists.

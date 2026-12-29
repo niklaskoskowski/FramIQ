@@ -22,6 +22,7 @@
 - **Automatisch korrigieren:** Belichtung und Weißabgleich, einzeln oder für alle behaltenen Fotos.
 - **Objektivkorrektur:** entfernt Verzeichnung, Farbsäume und dunkle Ecken bei RAWs, mit den Daten der Kamera oder den Messwerten von Lensfun.
 - **Szene angleichen:** überträgt den Look eines Fotos auf seine Szene und gleicht dabei Belichtung und Weißabgleich an.
+- **Gegenstände entfernen:** Etwas auf dem Foto ausmalen, schon verschwindet es. Die Stelle wird mit passenden Teilen desselben Fotos gefüllt, ganz ohne geladenes Modell.
 - **Retusche:** Haut glätten (Poren und Leberflecke bleiben), Glanz, Rötungen, Augenringe und Falten mildern, Licht auf der Haut ausgleichen, Augen, Augenweiß und Zähne aufhellen, Hals an das Gesicht angleichen, Flecken verdecken. Zwei Vorgaben für alle Gesichter, die Stärke lässt sich pro Person einstellen.
 - **Motiv und Hintergrund:** getrennt aufhellen, Hintergrund unscharf machen, entsättigen oder durch eine Farbe oder ein Bild ersetzen, mit weichem Schatten.
 - **Look:** Belichtung, Weißabgleich (auch per Pipette), Kontrast, Lichter, Tiefen, Weiß, Schwarz, Tonkurve, Dynamik, einzelne Farben, eigene Farben für Tiefen, Mitten und Lichter, Vignette, Körnung, `.cube`-LUTs, Farben von einem anderen Bild und der Look der Kamera.
@@ -55,6 +56,7 @@
 - Nach einem Update fragt macOS einmal, ob FramIQ die Zugangsdaten des Webservers im Schlüsselbund lesen darf, weil die App kein Apple-Zertifikat hat.
 - Bildtexte zählen auf macOS 26 nur Erkanntes auf. Ab macOS 27 beschreibt Apples lokales Sprachmodell das Foto; das ist noch ungeprüft.
 - Der eigene Stil ist nur mit künstlichen Beispielen getestet, noch nicht mit echten Bearbeitungen.
+- Gegenstände verschwinden am besten vor Himmel, Wiese, Asphalt oder Wänden. Vor vielen Kanten oder bei sehr großen Flächen bleiben sichtbare Spuren, denn FramIQ erfindet nichts dazu.
 - Retusche braucht ausreichend große, erkennbare Gesichter. Vorgeschlagene Flecken bitte prüfen, auch ein Haaransatz kann als Fleck gelten.
 - Die Suche kennt rund 1.300 Begriffe. Fachbegriffe und ganze Sätze versteht sie nicht.
 - RAWs öffnet Apples Decoder: RAW 9 ab macOS 27, sonst eine ältere Version. Kennt Apple die Kamera nicht, übernimmt LibRaw; die Farben können dann leicht abweichen. Zuletzt bleibt das Kamera-JPEG.
@@ -111,7 +113,7 @@ subscription. The app only goes online to check GitHub for updates (can be turne
 if you turn on people. The built-in web server is off until you turn it on. Originals are never changed. The interface is in German.
 
 **Status: early (0.1).** Culling (series, brackets, panoramas, moments, sharpness, faces, auto-cull with preview or to a fixed number, a minimum per person, color labels, highlights, warnings), color grading with `.cube`
-LUTs, lens correction, automatic exposure and white balance, scene matching, horizon levelling and portrait crops, subject and painted masks, presets, virtual copies, sharpening and noise reduction, face retouching, people, captions, search by
+LUTs, lens correction, automatic exposure and white balance, scene matching, horizon levelling and portrait crops, subject and painted masks, presets, virtual copies, sharpening and noise reduction, object removal, face retouching, people, captions, search by
 content, a web view for culling on a phone, client galleries (on your own web server with one PHP file, from the Mac, or as an offline folder), learning your own taste and
 style, portable project files (`.iq`) and export work. Auto-cull does not yet reliably pick your own favorite. RAW files
 are developed by Apple's decoder, or by LibRaw if macOS does not know the camera. Tested with real files from a Canon EOS R8,
@@ -135,7 +137,7 @@ and macOS 26 or later. The app is not notarized, so macOS asks you to allow it u
 | `DevelopKit` | RAW, color, LUTs, crops, auto-correction, scene matching |
 | `LensKit` | lens correction (camera data, Lensfun) |
 | `RAWFallback` | opens RAW files with LibRaw |
-| `RetouchKit` | skin, eyes, teeth, wrinkles, spots |
+| `RetouchKit` | skin, eyes, teeth, wrinkles, spots, object removal (PatchMatch) |
 | `StyleKit` | learns taste and style, tested before use |
 | `CaptionKit` | captions from recognized facts |
 | `WebServer` | phone view and client galleries (Hummingbird) |

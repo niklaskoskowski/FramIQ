@@ -23,6 +23,7 @@ public final class ProjectEngine: Sendable {
     public let store: ProjectStore
     public let previews: PreviewStore
     let faceMaps = FaceMapCache()
+    let removals = RemovalCache()
     let finished = FinishedImageCache()
 
     public init(store: ProjectStore) {
@@ -236,7 +237,7 @@ public final class ProjectEngine: Sendable {
         /// The photo before any edit, for the white balance and for painted areas.
         public func unedited(_ adjustments: Adjustments) -> CIImage { base(adjustments) }
         public func render(_ adjustments: Adjustments, lut: PreparedLUT?, aids: RenderAids = .none, applyCrop: Bool = true) -> CIImage {
-            Renderer.render(aids.retouched(base(adjustments), adjustments), adjustments, look: look, lut: lut, mask: aids.mask, backdrop: aids.backdrop, applyCrop: applyCrop)
+            Renderer.render(aids.retouched(base(adjustments), adjustments), adjustments, look: look, lut: lut, mask: aids.subject(adjustments), backdrop: aids.backdrop, applyCrop: applyCrop)
         }
     }
 
