@@ -106,7 +106,7 @@ struct WebServerTests {
     @Test func wrongLinksFail() async throws {
         var expired = Share(token: Secret.token(), pin: "1", title: "", photoIDs: ["p1"], expiresAt: .now.addingTimeInterval(-1)), offline = expired
         (offline.token, offline.isOffline, offline.expiresAt) = (Secret.token(), true, .now.addingTimeInterval(3600))
-        expired.title = "alt"
+        expired.title = "Sommerball"
         backend.shares = [expired, offline]
         let tokens = [expired.token, offline.token, Secret.token(), "kurz", "..%2f..%2fetc%2fpasswd"]
         try await run { client in
@@ -114,6 +114,9 @@ struct WebServerTests {
                 let result = try await client.status("/g/\(token)")
                 #expect(result == 404)
             }
+            // The page explains it, without telling what the gallery was called.
+            let page = try await client.send("/g/\(tokens[0])")
+            #expect(page.text.contains("id=\"problem\"") && !page.text.contains("Sommerball"))
             for path in ["/static/..%2f..%2fPackage.swift", "/static/owner.html", "/../project.sqlite", "/api/photos/..%2f..%2fproject.sqlite/large"] {
                 let result = try await client.status(path)
                 #expect([404, 401, 400].contains(result), "\(path)")

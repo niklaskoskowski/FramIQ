@@ -8,11 +8,21 @@ async function send(path, body) {
   return fetch(path, { method: "POST", headers: { "X-FramIQ": "1", "Content-Type": "application/json" }, body: JSON.stringify(body) });
 }
 
+// Says what is wrong.
+function problem(answer, wrong) {
+  if (answer?.status === 401) return wrong;
+  if (answer?.status !== 429) return "Die Fotos sind gerade nicht erreichbar. Bitte versuche es später noch einmal.";
+  const wait = Math.ceil((answer.headers.get("Retry-After") || 0) / 60);
+  return `Zu viele Versuche. Bitte ${wait === 1 ? "eine Minute" : wait + " Minuten"} warten.`;
+}
+
 async function load() {
-  const answer = await fetch("/api/photos");
-  $("#login").hidden = answer.ok;
-  $("#app").hidden = !answer.ok;
-  if (!answer.ok) { $("#code").focus(); return; }
+  const answer = await fetch("/api/photos").catch(() => null), needsCode = answer?.status === 401;
+  $("#login").hidden = !needsCode;
+  $("#app").hidden = !answer?.ok;
+  $("#problem").hidden = needsCode || answer?.ok;
+  if (needsCode) { $("#code").focus(); return; }
+  if (!answer?.ok) { $("#problem").textContent = problem(answer); return; }
   photos = await answer.json();
   draw();
 }
@@ -134,9 +144,8 @@ document.addEventListener("keydown", (event) => {
 });
 $("#login form").onsubmit = async (event) => {
   event.preventDefault();
-  const answer = await send("/api/login", { code: $("#code").value });
-  if (answer.ok) { $(".error").textContent = ""; return load(); }
-  const wait = Math.ceil((answer.headers.get("Retry-After") || 0) / 60);
-  $(".error").textContent = answer.status === 429 ? `Zu viele Versuche. Bitte ${wait === 1 ? "eine Minute" : wait + " Minuten"} warten.` : "Der Code stimmt nicht.";
+  const answer = await send("/api/login", { code: $("#code").value }).catch(() => null);
+  $(".error").textContent = answer?.ok ? "" : problem(answer, "Der Code stimmt nicht.");
+  if (answer?.ok) return load();
 };
 load();

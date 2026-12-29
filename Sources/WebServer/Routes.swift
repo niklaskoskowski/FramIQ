@@ -48,7 +48,12 @@ struct Routes: Sendable {
         }
 
         // Client
-        router.get("g/{token}") { _, context in _ = try share(context); return try Self.file("client.html") }
+        router.get("g/{token}") { _, context in
+            var page = try Self.file("client.html")
+            // The same page says that the link is not valid any more.
+            do { _ = try share(context) } catch let error as HTTPError where error.status == .notFound { page.status = .notFound }
+            return page
+        }
         router.post("g/{token}/api/login") { request, context in
             struct Body: Decodable { var pin: String }
             let share = try share(context), body: Body = try await Self.body(request)

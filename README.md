@@ -40,7 +40,7 @@
 - Die Auto-Auswahl trifft den eigenen Favoriten noch nicht zuverlässig. Vorschläge bitte prüfen.
 - Lachen oder Blinzeln kann als geschlossene Augen gelten.
 - Dieselbe Person kann in mehreren Gruppen landen, zum Beispiel mit Sonnenbrille oder im Profil. Zusammenführen geht per Ziehen.
-- Für Links an Kunden braucht der Mac eine öffentliche HTTPS-Adresse, zum Beispiel über Tailscale Funnel. Das ist noch nicht mit einem echten Tunnel getestet. Die Galerie als Ordner braucht das nicht.
+- Für Links an Kunden braucht der Mac eine öffentliche HTTPS-Adresse, zum Beispiel über Tailscale Funnel, und er muss wach bleiben. Getestet ist das mit einem Tunnel von Cloudflare, Tailscale selbst noch nicht. Die Galerie als Ordner braucht das nicht.
 - Bildtexte zählen auf macOS 26 nur Erkanntes auf. Ab macOS 27 beschreibt Apples lokales Sprachmodell das Foto; das ist noch ungeprüft.
 - Der eigene Stil ist nur mit künstlichen Beispielen getestet, noch nicht mit echten Bearbeitungen.
 - Retusche braucht ausreichend große, erkennbare Gesichter. Vorgeschlagene Flecken bitte prüfen, auch ein Haaransatz kann als Fleck gelten.
