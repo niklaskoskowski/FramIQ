@@ -22,6 +22,48 @@ final class ImageCache {
     }
 }
 
+extension ImageCache {
+    func face(_ face: Face) async -> CGImage? {
+        let key = "face-\(face.id)" as NSString
+        if let known = cache.object(forKey: key) { return known }
+        guard let store else { return nil }
+        let image = await Task.detached(priority: .userInitiated) { () -> CGImage? in
+            guard let photo = store.load(face.photoID, .preview), let crop = photo.cropping(to: face.square(in: photo)) else { return nil }
+            // A small copy, so the large picture can be released.
+            let side = min(crop.width, 256)
+            guard let context = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0,
+                                          space: CGColorSpace(name: CGColorSpace.displayP3)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+            context.interpolationQuality = .high
+            context.draw(crop, in: CGRect(x: 0, y: 0, width: side, height: side))
+            return context.makeImage()
+        }.value
+        if let image { cache.setObject(image, forKey: key, cost: image.bytesPerRow * image.height) }
+        return image
+    }
+}
+
+extension Face {
+    /// Square around the face, moved inward at the edges so it stays square.
+    nonisolated func square(in image: CGImage) -> CGRect {
+        let w = Double(image.width), h = Double(image.height), side = min(max(width * w, height * h) * 1.4, w, h)
+        return CGRect(x: min(max(rect.midX * w - side / 2, 0), w - side), y: min(max(rect.midY * h - side / 2, 0), h - side), width: side, height: side)
+    }
+}
+
+struct FacePicture: View {
+    @Environment(AppModel.self) private var model
+    let face: Face
+    @State private var image: CGImage?
+
+    var body: some View {
+        Circle().fill(.quaternary)
+            .overlay { if let image { Image(decorative: image, scale: 1).resizable().scaledToFill() } }
+            .clipShape(.circle)
+            .task(id: face.id) { image = await model.thumbnails.face(face) }
+            .accessibilityHidden(true)
+    }
+}
+
 struct Thumbnail: View {
     @Environment(AppModel.self) private var model
     let photoID: String

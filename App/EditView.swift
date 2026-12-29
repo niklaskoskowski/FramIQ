@@ -64,9 +64,13 @@ final class EditSession {
     private(set) var isLoading = false
     private(set) var error: String?
     private(set) var opened: ProjectEngine.Opened?
+    /// Set when the photo has no clear subject.
+    private(set) var hasNoSubject = false
     var showsOriginal = false { didSet { render() } }
     @ObservationIgnored private var photoID: String?
     @ObservationIgnored private var lut: (id: String, prepared: PreparedLUT)?
+    @ObservationIgnored private var mask: CIImage?
+    @ObservationIgnored private var maskTask: Task<Void, Never>?
     @ObservationIgnored private var histogramTask: Task<Void, Never>?
 
     var hasCameraLook: Bool { opened?.look?.isReliable ?? false }
@@ -76,12 +80,16 @@ final class EditSession {
             output = nil; opened = nil; photoID = nil
             return
         }
-        if photoID != photo.id { output = nil; opened = nil; histogram = nil }
+        if photoID != photo.id {
+            output = nil; opened = nil; histogram = nil
+            maskTask?.cancel()
+            mask = nil; maskTask = nil; hasNoSubject = false
+        }
         photoID = photo.id
         error = nil
         isLoading = true
         draft = model.edit(photo.id).adjustments
-        prepareLUT(model)
+        prepare(model)
         do {
             let result = try await Task.detached(priority: .userInitiated) { try engine.open(photo, source: source, longEdge: 2560, flat: isLog) }.value
             guard !Task.isCancelled else { return }
@@ -94,14 +102,14 @@ final class EditSession {
     func show(_ adjustments: Adjustments, _ model: AppModel) {
         guard photoID == model.photoID, adjustments != draft else { return }
         draft = adjustments
-        prepareLUT(model)
+        prepare(model)
         render()
     }
 
     func change(_ model: AppModel, _ body: (inout Adjustments) -> Void) {
         SystemMonitor.shared.noteInteraction()
         body(&draft)
-        prepareLUT(model)
+        prepare(model)
         render()
     }
 
@@ -110,14 +118,28 @@ final class EditSession {
         model.saveEdit(label, draft, for: photoID)
     }
 
-    private func prepareLUT(_ model: AppModel) {
+    private func prepare(_ model: AppModel) {
+        prepareMask(model)
+
         guard let id = draft.lutID, let record = model.data.luts.first(where: { $0.id == id }) else { lut = nil; return }
         if lut?.id != id { lut = (try? model.engine?.cube(for: record)).map { (id, PreparedLUT($0, input: record.input)) } }
     }
 
+    /// Finds the subject as soon as an adjustment needs it.
+    private func prepareMask(_ model: AppModel) {
+        guard draft.needsMask, maskTask == nil, let photoID, let engine = model.engine else { return }
+        maskTask = Task {
+            let found = try? await engine.mask(for: photoID)
+            guard !Task.isCancelled else { return }
+            mask = found
+            hasNoSubject = found == nil
+            render()
+        }
+    }
+
     private func render() {
         guard let opened else { return }
-        let image = opened.render(showsOriginal ? .neutral : draft, lut: showsOriginal ? nil : lut?.prepared)
+        let image = opened.render(showsOriginal ? .neutral : draft, lut: showsOriginal ? nil : lut?.prepared, mask: mask)
         output = image
         histogramTask?.cancel()
         histogramTask = Task {
@@ -132,7 +154,7 @@ final class EditSession {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "Mein Look.cube"
         panel.allowedContentTypes = [UTType(filenameExtension: "cube") ?? .data]
-        panel.message = "Zuschnitt, Vignette und Körnung passen nicht in eine LUT."
+        panel.message = "Zuschnitt, Motiv, Vignette und Körnung passen nicht in eine LUT."
         guard panel.runModal() == .OK, let url = panel.url else { return }
         var cube: ColorCube?
         if let id = draft.lutID, let record = model.data.luts.first(where: { $0.id == id }), record.input == .rec709 { cube = try? model.engine?.cube(for: record) }
@@ -153,6 +175,9 @@ private struct EditInspector: View {
         Form {
             Section { HistogramView(histogram: session.histogram) }
             Section("Licht") {
+                Button("Licht und Farbe automatisch") { if let id = model.photoID { model.autoCorrect([id]) } }
+                    .disabled(model.isBlocked)
+                    .help("Setzt Belichtung und Weißabgleich. Hauttöne haben Vorrang.")
                 slider("Belichtung", \.exposure, in: -4...4, digits: 2)
                 slider("Kontrast", \.contrast)
                 slider("Lichter", \.highlights)
@@ -174,6 +199,13 @@ private struct EditInspector: View {
                     slider("Sättigung", \.bands[band.rawValue].saturation)
                     slider("Helligkeit", \.bands[band.rawValue].luminance)
                 }
+            }
+            Section("Motiv und Hintergrund") {
+                if session.hasNoSubject { Text("Kein Motiv gefunden").foregroundStyle(.secondary) }
+                slider("Motiv aufhellen", \.subjectExposure, in: -2...2, digits: 2)
+                slider("Hintergrund aufhellen", \.backgroundExposure, in: -2...2, digits: 2)
+                slider("Hintergrund unscharf", \.backgroundBlur, in: 0...100)
+                slider("Sättigung im Hintergrund", \.backgroundSaturation)
             }
             Section("Look") {
                 if session.hasCameraLook {

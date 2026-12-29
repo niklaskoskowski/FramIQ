@@ -41,7 +41,7 @@ struct CullView: View {
             }
             ToolbarItem {
                 Button("Auto-Auswahl …", systemImage: "wand.and.stars") { model.sheet = .autoCull }
-                    .disabled(model.isWorking || model.data.scores.isEmpty)
+                    .disabled(!model.canAutoCull)
                     .help("Vorschläge für alle Serien ansehen")
             }
             InspectorButton(isShown: $showInspector)
@@ -57,9 +57,11 @@ private struct CullPhoto: View {
     let photo: Photo
     let isComparing: Bool
     @State private var image: CIImage?
+    @State private var mask: CIImage?
     /// Real pixels, loaded only while zoomed in.
     @State private var full: CIImage?
 
+    private struct MaskKey: Equatable { var id: String; var isNeeded: Bool }
     private struct FullKey: Equatable { var id: String; var zoomed: Bool }
 
     var body: some View {
@@ -82,6 +84,10 @@ private struct CullPhoto: View {
                 image = loaded.map { CIImage(cgImage: $0) }
                 await preloadNeighbors()
             }
+            .task(id: MaskKey(id: photo.id, isNeeded: model.edit(photo.id).adjustments.needsMask)) {
+                mask = nil
+                if model.edit(photo.id).adjustments.needsMask { mask = try? await model.engine?.mask(for: photo.id) }
+            }
             .task(id: FullKey(id: photo.id, zoomed: model.viewport.isZoomed)) {
                 guard model.viewport.isZoomed else { full = nil; return }
                 await loadFull()
@@ -92,7 +98,7 @@ private struct CullPhoto: View {
     /// Culling shows the finished look, not the flat file.
     private func styled(_ image: CIImage?) -> CIImage? {
         guard let image, let edit = model.data.edits[photo.id], !edit.adjustments.isNeutral else { return image }
-        return Renderer.render(image, edit.adjustments, applyCrop: false)
+        return Renderer.render(image, edit.adjustments, mask: mask, applyCrop: false)
     }
 
     private func loadFull() async {
@@ -196,7 +202,7 @@ private struct FaceStrip: View {
         ScrollView(.horizontal) {
             HStack(spacing: 8) {
                 ForEach(faces.sorted { $0.isMain && !$1.isMain }) { face in
-                    let status = status(face)
+                    let status = status(face), title = [name(face), status.text].compactMap(\.self).joined(separator: ", ")
                     Button {
                         model.viewport = Viewport(scale: .actualPixels, center: CGPoint(x: face.rect.midX, y: face.rect.midY))
                     } label: {
@@ -210,8 +216,8 @@ private struct FaceStrip: View {
                         .opacity(face.isMain ? 1 : 0.5)
                     }
                     .buttonStyle(.plain)
-                    .help(status.text)
-                    .accessibilityLabel("Gesicht, \(status.text)")
+                    .help(title)
+                    .accessibilityLabel("Gesicht, \(title)")
                 }
             }
         }
@@ -225,10 +231,6 @@ private struct FaceStrip: View {
         return (.green, "Augen offen und scharf")
     }
 
-    private func crop(_ face: Face) -> CGImage? {
-        guard let image else { return nil }
-        let w = Double(image.width), h = Double(image.height)
-        let side = max(face.width * w, face.height * h) * 1.3
-        return image.cropping(to: CGRect(x: face.rect.midX * w - side / 2, y: face.rect.midY * h - side / 2, width: side, height: side))
-    }
+    private func crop(_ face: Face) -> CGImage? { image.flatMap { $0.cropping(to: face.square(in: $0)) } }
+    private func name(_ face: Face) -> String? { face.personID.flatMap { model.data.people[$0]?.name } }
 }

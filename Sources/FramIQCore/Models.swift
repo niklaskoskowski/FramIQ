@@ -77,10 +77,12 @@ public struct Face: Codable, Sendable, Hashable, Identifiable {
     public var sharpness: Double?
     /// Bystanders are not main faces and never count against a photo.
     public var isMain: Bool
+    /// Only set when the user turned on people for this project.
+    public var personID: String?
 
     public init(id: String = UUID().uuidString, photoID: String, rect: UnitRect, captureQuality: Double? = nil,
-                eyesOpen: Double? = nil, sharpness: Double? = nil, isMain: Bool = false) {
-        self.id = id; self.photoID = photoID
+                eyesOpen: Double? = nil, sharpness: Double? = nil, isMain: Bool = false, personID: String? = nil) {
+        self.id = id; self.personID = personID; self.photoID = photoID
         x = rect.x; y = rect.y; width = rect.width; height = rect.height
         self.captureQuality = captureQuality; self.eyesOpen = eyesOpen; self.sharpness = sharpness; self.isMain = isMain
     }
@@ -156,4 +158,47 @@ public struct PhotoGroup: Codable, Sendable, Hashable, Identifiable {
     public init(id: String = UUID().uuidString, kind: GroupKind, photoIDs: [String]) {
         self.id = id; self.kind = kind; self.photoIDs = photoIDs
     }
+}
+
+/// Someone who appears in the project. Names only ever come from the user.
+public struct Person: Codable, Sendable, Hashable, Identifiable {
+    public var id: String
+    public var name: String?
+    public var isHidden: Bool
+    public init(id: String = UUID().uuidString, name: String? = nil, isHidden: Bool = false) {
+        self.id = id; self.name = name; self.isHidden = isHidden
+    }
+}
+
+/// Which person a face belongs to.
+public struct PersonTag: Codable, Sendable, Hashable {
+    public var faceID: String
+    public var personID: String?
+    public init(faceID: String, personID: String?) { self.faceID = faceID; self.personID = personID }
+}
+
+/// What can be seen in a photo, for searching.
+public struct PhotoContent: Codable, Sendable, Hashable {
+    public var photoID: String
+    public var modelVersion: String
+    public var labels: [String]
+    /// Text found in the picture, for example on signs.
+    public var text: String
+    public init(photoID: String, modelVersion: String, labels: [String] = [], text: String = "") {
+        self.photoID = photoID; self.modelVersion = modelVersion; self.labels = labels; self.text = text
+    }
+}
+
+/// Details about the whole project.
+public struct ProjectInfo: Codable, Sendable, Hashable {
+    /// Identifies the project even after it was moved or renamed.
+    public var id: String
+    public var createdAt: Date
+    public var client = ""
+    public var location = ""
+    public var notes = ""
+    public var recognizesPeople = false
+    /// Where the user keeps the portable project file.
+    public var filePath: String?
+    public init(id: String = UUID().uuidString, createdAt: Date = .now) { self.id = id; self.createdAt = createdAt }
 }

@@ -8,6 +8,8 @@ xcuserdata/
 
 # Never in the repository: photos, projects, LUTs, models, secrets
 *.framiq/
+*.iq
+*.onnx
 *.sqlite*
 *.cube
 *.mlmodel

@@ -20,5 +20,5 @@ The Xcode project is generated from `project.yml`. After adding files to `App/`,
 - **No photos of people, RAWs, project files, LUTs you bought, or credentials.** `Scripts/check-repo.sh` runs in CI.
 - No code from GPL or AGPL projects.
 - New libraries need a fixed version and an entry in `THIRD_PARTY.md`.
-- Raise `PhotoAnalyzer.version` when a measurement changes. Existing projects then recompute that step.
+- Raise `PhotoAnalyzer.version` or `ContentReader.version` when a measurement changes. Existing projects then recompute that step.
 - The interface uses standard SwiftUI components and German text.

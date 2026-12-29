@@ -34,11 +34,18 @@ public struct Adjustments: Codable, Sendable, Hashable {
     public var crop = UnitRect.full
     /// Degrees, −45…45.
     public var straighten = 0.0
+    /// Stops, −2…2.
+    public var subjectExposure = 0.0
+    public var backgroundExposure = 0.0
+    public var backgroundSaturation = 0.0
+    public var backgroundBlur = 0.0
 
     public init() {}
     public static let linearCurve = [0, 0.25, 0.5, 0.75, 1]
     public static let neutral = Adjustments()
     public var isNeutral: Bool { self == .neutral }
+    /// Whether the subject has to be separated from the background.
+    public var needsMask: Bool { subjectExposure != 0 || backgroundExposure != 0 || backgroundSaturation != 0 || backgroundBlur != 0 }
 
     /// Everything except framing, for copying a look to other photos.
     public func look(keepingFramingOf other: Adjustments) -> Adjustments {
@@ -46,6 +53,28 @@ public struct Adjustments: Codable, Sendable, Hashable {
         copy.crop = other.crop
         copy.straighten = other.straighten
         return copy
+    }
+}
+
+extension Adjustments {
+    /// Missing values stay neutral, so edits from older versions remain readable.
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        func read<Value: Decodable>(_ key: CodingKeys, _ path: WritableKeyPath<Adjustments, Value>) throws {
+            if let value = try values.decodeIfPresent(Value.self, forKey: key) { self[keyPath: path] = value }
+        }
+        self.init()
+        try read(.exposure, \.exposure); try read(.temperature, \.temperature); try read(.tint, \.tint)
+        try read(.contrast, \.contrast); try read(.highlights, \.highlights); try read(.shadows, \.shadows)
+        try read(.saturation, \.saturation); try read(.curve, \.curve); try read(.bands, \.bands)
+        try read(.grain, \.grain); try read(.vignette, \.vignette); try read(.useCameraLook, \.useCameraLook)
+        lutID = try values.decodeIfPresent(String.self, forKey: .lutID)
+        try read(.lutStrength, \.lutStrength); try read(.crop, \.crop); try read(.straighten, \.straighten)
+        try read(.subjectExposure, \.subjectExposure); try read(.backgroundExposure, \.backgroundExposure)
+        try read(.backgroundSaturation, \.backgroundSaturation); try read(.backgroundBlur, \.backgroundBlur)
+        guard curve.count == Self.linearCurve.count, bands.count == HueBand.allCases.count else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Wrong number of curve points or color bands"))
+        }
     }
 }
 

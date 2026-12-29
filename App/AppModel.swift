@@ -4,12 +4,23 @@ import SwiftUI
 import UpdateKit
 import UniformTypeIdentifiers
 
+struct PersonSummary: Identifiable, Hashable {
+    var person: Person
+    /// The best face, used as the picture of the person.
+    var cover: Face
+    var photoIDs: [String]
+    var id: String { person.id }
+}
+
 @MainActor @Observable
 final class AppModel {
-    enum Mode: String, CaseIterable { case cull = "Auswahl", edit = "Bearbeiten", export = "Export" }
+    enum Mode: String, CaseIterable { case gallery = "Galerie", cull = "Auswahl", people = "Personen", edit = "Bearbeiten", export = "Export" }
     enum GroupingView: String, CaseIterable { case series = "Serien", similar = "Ähnliche", duplicates = "Duplikate", scenes = "Szenen" }
-    enum Filter: String, CaseIterable { case all = "Alle Fotos", undecided = "Offen", keep = "Behalten", reject = "Abgelehnt" }
-    enum Sheet: Identifiable { case autoCull, copyCard; var id: Self { self } }
+    enum Filter: String, CaseIterable { case all = "Alle Fotos", undecided = "Offen", keep = "Behalten", reject = "Abgelehnt", starred = "Mit Sternen" }
+    enum Order: String, CaseIterable { case date = "Nach Datum", score = "Beste zuerst" }
+    enum Sheet: Identifiable { case autoCull, copyCard, details; var id: Self { self } }
+    /// Limits the photos to one person, shown inside the search field.
+    struct PersonToken: Identifiable, Hashable { var id: String; var name: String }
     struct Job { var label: String; var done = 0; var total = 0 }
     struct Alert {
         struct Action { var label: String; var role: ButtonRole?; var run: @MainActor () -> Void }
@@ -23,13 +34,25 @@ final class AppModel {
     private(set) var data = ProjectStore.Snapshot()
     private(set) var photos: [String: Photo] = [:]
     private(set) var groups: [PhotoGroup] = []
+    private var summaries: [PersonSummary] = []
     /// With several shoots in one project, a time alone is ambiguous.
     private(set) var spansSeveralDays = false
     let thumbnails = ImageCache()
 
-    var mode = Mode.cull { didSet { viewport = Viewport() } }
+    var mode = Mode.gallery { didSet { viewport = Viewport() } }
     var grouping = GroupingView.series { didSet { updateGroups() } }
     var filter = Filter.all { didSet { updateGroups() } }
+    var search = "" { didSet { if search != oldValue { updateGroups() } } }
+    var searchTokens: [PersonToken] = [] { didSet { if searchTokens != oldValue { updateGroups() } } }
+    /// While text is typed, single keys must not trigger commands.
+    var isSearching = false
+    /// Photos that match search and filter, for the gallery.
+    private(set) var visible: [String] = []
+    var order = Order.date { didSet { updateGroups() } }
+    /// Photos picked in the gallery; `nil` while a click opens a photo.
+    var selection: Set<String>?
+    /// Selection in the people view; `nil` shows everyone.
+    var personID: String?
     var groupID: String? { didSet { if groupID != oldValue { selectFirstPhotoIfNeeded() } } }
     var photoID: String?
     var compareCount = 1
@@ -40,7 +63,7 @@ final class AppModel {
     private(set) var isUpdating = false
     private(set) var copiedLook: Adjustments?
     private var task: Task<Void, Never>?
-    @ObservationIgnored private var isAnalyzing = false
+    private var isAnalyzing = false
     @ObservationIgnored private var resumesAnalysis = false
     @ObservationIgnored private var lastRefresh = ContinuousClock.now
 
@@ -51,9 +74,11 @@ final class AppModel {
     private(set) var recentProjects: [URL] = (UserDefaults.standard.stringArray(forKey: "recentProjects") ?? [])
         .filter { FileManager.default.fileExists(atPath: $0) }.map { URL(filePath: $0) }
 
-    private func open(_ store: ProjectStore) {
+    private func open(_ store: ProjectStore) { open(ProjectEngine(store: store)) }
+
+    private func open(_ engine: ProjectEngine) {
         close()
-        let engine = ProjectEngine(store: store)
+        let store = engine.store
         self.engine = engine
         thumbnails.store = engine.previews
         recentProjects = [store.url] + recentProjects.filter { $0.path != store.url.path }
@@ -63,14 +88,18 @@ final class AppModel {
     }
 
     func close() {
+        // Keeps the project file up to date. If its disk is missing, the project itself still has everything.
+        if let engine, let path = data.info.filePath { try? engine.saveProjectFile(to: URL(filePath: path)) }
         task?.cancel()
         task = nil
         job = nil
         resumesAnalysis = false
         engine = nil
-        data = .init(); photos = [:]; groups = []
-        groupID = nil; photoID = nil
-        mode = .cull
+        data = .init(); photos = [:]; groups = []; summaries = []; visible = []
+        groupID = nil; photoID = nil; personID = nil
+        search = ""; searchTokens = []
+        mode = .gallery
+        selection = nil
         thumbnails.clear()
     }
 
@@ -78,7 +107,7 @@ final class AppModel {
     func createProject(suggestedName: String = "Neues Projekt") -> Bool {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = suggestedName
-        panel.allowedContentTypes = [UTType(exportedAs: "io.github.niklaskoskowski.framiq.project", conformingTo: .package)]
+        panel.allowedContentTypes = [Self.projectType]
         panel.prompt = "Projekt anlegen"
         guard panel.runModal() == .OK, let url = panel.url else { return false }
         return attempt("Das Projekt konnte nicht angelegt werden.") { open(try .create(at: url)) }
@@ -89,7 +118,55 @@ final class AppModel {
         panel.canChooseDirectories = true
         panel.treatsFilePackagesAsDirectories = false
         panel.prompt = "Projekt öffnen"
-        if panel.runModal() == .OK, let url = panel.url { openProject(url) }
+        if panel.runModal() == .OK, let url = panel.url { openAny(url) }
+    }
+
+    /// Opens a project folder or a portable project file.
+    func openAny(_ url: URL) {
+        if url.pathExtension.lowercased() == AppInfo.fileExtension { openProjectFile(url) } else { openProject(url) }
+    }
+
+    private func openProjectFile(_ url: URL) {
+        attempt("Die Projektdatei konnte nicht geöffnet werden.") {
+            let file = try ProjectFile(contentsOf: url)
+            // The project may still be where it was, or next to its file.
+            let folder = "\(file.name).\(AppInfo.projectExtension)"
+            for candidate in [URL(filePath: file.projectPath), url.deletingLastPathComponent().appending(path: folder)]
+            where ProjectStore.projectID(at: candidate) == file.info.id { return openProject(candidate) }
+
+            let panel = NSSavePanel()
+            panel.nameFieldStringValue = folder
+            panel.directoryURL = url.deletingLastPathComponent()
+            panel.allowedContentTypes = [Self.projectType]
+            panel.message = "Das Projekt wird aus der Projektdatei wiederhergestellt. Wo soll es liegen?"
+            panel.prompt = "Projekt wiederherstellen"
+            guard panel.runModal() == .OK, let target = panel.url else { return }
+            open(try ProjectEngine.restore(file, from: url, to: target))
+        }
+    }
+
+    private static let projectType = UTType(exportedAs: "io.github.niklaskoskowski.framiq.project", conformingTo: .package)
+    private static let fileType = UTType(exportedAs: "io.github.niklaskoskowski.framiq.projectfile", conformingTo: .json)
+
+    /// Writes the project file, asking for a place the first time.
+    func saveProjectFile(asNew: Bool = false) {
+        guard let engine else { return }
+        var target = data.info.filePath.map { URL(filePath: $0) }
+        if asNew || target == nil {
+            let panel = NSSavePanel()
+            panel.nameFieldStringValue = "\(engine.store.url.deletingPathExtension().lastPathComponent).\(AppInfo.fileExtension)"
+            panel.directoryURL = (target ?? engine.store.url).deletingLastPathComponent()
+            panel.allowedContentTypes = [Self.fileType]
+            panel.message = "Enthält Projektdetails, Auswahl und Bearbeitungen, aber keine Fotos und keine Personen."
+            panel.prompt = "Projektdatei sichern"
+            guard panel.runModal() == .OK else { return }
+            target = panel.url
+        }
+        guard var target else { return }
+        // Without its ending the file could not be opened by double-click.
+        if target.pathExtension.lowercased() != AppInfo.fileExtension { target.appendPathExtension(AppInfo.fileExtension) }
+        attempt("Die Projektdatei konnte nicht gesichert werden.") { try engine.saveProjectFile(to: target) }
+        refresh()
     }
 
     func openProject(_ url: URL, force: Bool = false) {
@@ -106,7 +183,7 @@ final class AppModel {
 
     @discardableResult
     func receive(_ urls: [URL]) -> Bool {
-        if let project = urls.first(where: { $0.pathExtension == AppInfo.projectExtension }) { openProject(project); return true }
+        if let project = urls.first(where: { [AppInfo.projectExtension, AppInfo.fileExtension].contains($0.pathExtension.lowercased()) }) { openAny(project); return true }
         let folders = urls.filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true }
         guard let first = folders.first else { return false }
         if engine == nil, !createProject(suggestedName: first.lastPathComponent) { return false }
@@ -163,28 +240,183 @@ final class AppModel {
         let total = data.photos.count - data.scores.count - Set(data.failures.map(\.photoID)).count
         try await engine.process(mode: powerMode) { _, remaining in
             Task { @MainActor in
-                guard self.job != nil else { return }
-                self.job?.total = total
-                self.job?.done = max(self.job?.done ?? 0, total - remaining)
+                self.advanceJob(to: total - remaining, of: total)
                 if self.lastRefresh.duration(to: .now) > .seconds(1) { self.refresh() }
             }
         }
         refresh()
+        job = Job(label: "Bildinhalte werden erkannt")
+        try await engine.readContents(mode: powerMode, progress: report())
+        try Task.checkCancellation()
+        refresh()
+        if data.info.recognizesPeople { try await sortPeople(engine) }
     }
 
     var missingSources: [Source] { data.sources.values.filter { !FileManager.default.fileExists(atPath: $0.path) } }
 
-    func relinkMissingSource() {
-        guard let source = missingSources.first else { return }
+    func relinkMissingSource() { if let source = missingSources.first { relink(source) } }
+
+    /// The chosen folder may also be further up or down; the right one is found by its files.
+    @discardableResult
+    func relink(_ source: Source) -> Bool {
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.message = "Wo liegt der Ordner „\(source.url.lastPathComponent)“ jetzt?"
         panel.prompt = "Ordner verwenden"
-        guard panel.runModal() == .OK, let folder = panel.url else { return }
-        attempt("Der Ordner konnte nicht verbunden werden.") { try engine?.store.relink(source.id, to: folder) }
-        retryFailures()
+        guard panel.runModal() == .OK, let folder = panel.url, let engine else { return false }
+        return attempt("Der Ordner konnte nicht verbunden werden.") {
+            let status = try engine.relink(source, near: folder)
+            try engine.store.retryFailures()
+            refresh()
+            process()
+            if status.found < status.total { alert = Alert(title: "\(status.found) von \(status.total) Fotos wurden gefunden.") }
+        }
     }
+
+    // MARK: People
+
+    /// People worth showing: named, or in at least two photos.
+    var people: [PersonSummary] { summaries.filter { !$0.person.isHidden && ($0.person.name != nil || $0.photoIDs.count > 1) } }
+    var hiddenPeople: [PersonSummary] { summaries.filter(\.person.isHidden) }
+    /// Seen only once and not named.
+    var rarePeople: [PersonSummary] { summaries.filter { !$0.person.isHidden && $0.person.name == nil && $0.photoIDs.count == 1 } }
+    func summary(_ id: String?) -> PersonSummary? { id.flatMap { id in summaries.first { $0.id == id } } }
+
+    private func updatePeople() {
+        let photos = data.photos
+        var faces: [String: [Face]] = [:], photoIDs: [String: [String]] = [:]
+        for photo in photos {
+            for face in data.faces[photo.id] ?? [] {
+                guard let person = face.personID else { continue }
+                faces[person, default: []].append(face)
+                if photoIDs[person]?.last != photo.id { photoIDs[person, default: []].append(photo.id) }
+            }
+        }
+        summaries = faces.compactMap { id, faces in
+            guard let person = data.people[id], let cover = faces.max(by: { ($0.captureQuality ?? 0) < ($1.captureQuality ?? 0) }) else { return nil }
+            return PersonSummary(person: person, cover: cover, photoIDs: photoIDs[id] ?? [])
+        }.sorted { ($1.photoIDs.count, $0.id) < ($0.photoIDs.count, $1.id) }
+        if summary(personID) == nil { personID = nil }
+    }
+
+    func turnOnPeople() {
+        attempt("Personen konnten nicht eingeschaltet werden.") {
+            data.info.recognizesPeople = true
+            try engine?.store.update(data.info)
+        }
+        run("Personen werden erkannt") { engine in
+            do { try await self.sortPeople(engine) } catch {
+                // Without the model there is nothing to show, so offer to turn it on again.
+                if !FaceModel.isInstalled { self.data.info.recognizesPeople = false; try engine.store.update(self.data.info) }
+                throw error
+            }
+        }
+    }
+
+    private func sortPeople(_ engine: ProjectEngine) async throws {
+        job = Job(label: FaceModel.isInstalled ? "Personen werden erkannt" : "Gesichtsmodell wird geladen")
+        let report = report()
+        try await engine.recognizePeople { done, total in
+            Task { @MainActor in self.job?.label = "Personen werden erkannt" }
+            report(done, total)
+        }
+        refresh()
+    }
+
+    func deletePeople() {
+        alert = Alert(title: "Personen und Gesichtsdaten aus diesem Projekt löschen?", text: "Alle Namen und Zuordnungen gehen verloren. Die Fotos bleiben unverändert.",
+                      action: .init(label: "Gesichtsdaten löschen", role: .destructive) {
+            self.attempt("Die Gesichtsdaten konnten nicht vollständig gelöscht werden.") { try self.engine?.store.deletePeople() }
+            self.personID = nil
+            self.searchTokens = []
+            self.refresh()
+        })
+    }
+
+    func rename(_ person: Person, to text: String) {
+        let name = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard name != person.name ?? "" else { return }
+        if let other = summaries.first(where: { $0.id != person.id && $0.person.name?.localizedCaseInsensitiveCompare(name) == .orderedSame }) {
+            alert = Alert(title: "„\(name)“ gibt es schon.", text: "Sind das dieselben Personen?",
+                          action: .init(label: "Zusammenführen") { self.merge(person.id, into: other.id) })
+            return
+        }
+        var person = person
+        person.name = name.isEmpty ? nil : name
+        savePeople("Name", people: [person])
+    }
+
+    func merge(_ id: String, into target: String) {
+        guard id != target, var kept = data.people[target] else { return }
+        kept.name = kept.name ?? data.people[id]?.name
+        savePeople("Personen zusammenführen", people: [kept], tags: faces(of: id).map { PersonTag(faceID: $0.id, personID: target) })
+        if personID == id { personID = target }
+    }
+
+    func setHidden(_ isHidden: Bool, _ person: Person) {
+        var person = person
+        person.isHidden = isHidden
+        savePeople(isHidden ? "Person ausblenden" : "Person einblenden", people: [person])
+        if isHidden { personID = nil }
+    }
+
+    /// Takes one photo away from a person. The face becomes a new person of its own.
+    func detach(_ photoID: String, from id: String) {
+        let person = Person()
+        savePeople("Falsche Zuordnung entfernen", people: [person],
+                   tags: (data.faces[photoID] ?? []).filter { $0.personID == id }.map { PersonTag(faceID: $0.id, personID: person.id) })
+    }
+
+    private func faces(of id: String) -> [Face] { data.faces.values.joined().filter { $0.personID == id } }
+
+    private func savePeople(_ label: String, people: [Person] = [], tags: [PersonTag] = []) {
+        attempt("Die Änderung konnte nicht gespeichert werden.") { try engine?.store.apply(label, people: people, tags: tags) }
+        refresh()
+    }
+
+    func showInCull(_ photoID: String) {
+        // Keep the filter if the photo is part of it.
+        if !visible.contains(photoID) { search = ""; searchTokens = []; filter = .all }
+        self.photoID = photoID
+        groupID = groups.first { $0.photoIDs.contains(photoID) }?.id
+        mode = .cull
+    }
+
+    func filterCull(by person: Person) {
+        filter = .all
+        search = ""
+        searchTokens = [PersonToken(id: person.id, name: person.name ?? "Ohne Namen")]
+        mode = .cull
+    }
+
+    // MARK: Search
+
+    /// Every word has to match: content, text in the picture, file name or person.
+    private func matchesSearch() -> Set<String>? {
+        let words = Self.folded(search).split(separator: " ").map(String.init)
+        guard !words.isEmpty || !searchTokens.isEmpty else { return nil }
+        return Set(data.photos.lazy.map(\.id).filter { id in
+            let people = Set((self.data.faces[id] ?? []).compactMap(\.personID))
+            guard self.searchTokens.allSatisfy({ people.contains($0.id) }) else { return false }
+            guard !words.isEmpty else { return true }
+            let content = self.data.contents[id]
+            let text = Self.folded(([self.photos[id]?.baseName ?? "", content?.text ?? ""] + (content?.labels.map(LabelNames.words) ?? [])
+                + people.compactMap { self.data.people[$0]?.name }).joined(separator: " ").replacing("\n", with: " "))
+            // Short words only at the beginning of a word, otherwise "Ei" would find almost everything.
+            return words.allSatisfy { $0.count > 3 ? text.contains($0) : (" " + text).contains(" " + $0) }
+        })
+    }
+
+    private static func folded(_ text: String) -> String { text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .init(identifier: "de")) }
+
+    // MARK: Project details
+
+    func save(_ info: ProjectInfo) {
+        attempt("Die Projektdetails konnten nicht gespeichert werden.") { try engine?.store.update(info); data.info = info }
+    }
+
+    func sourceStatus() -> [ProjectEngine.SourceStatus] { (try? engine?.sourceStatus()) ?? [] }
 
     // MARK: Selection
 
@@ -222,6 +454,7 @@ final class AppModel {
         photos = Dictionary(uniqueKeysWithValues: data.photos.map { ($0.id, $0) })
         let dates = data.photos.compactMap(\.capturedAt)
         spansSeveralDays = dates.first.flatMap { first in dates.last.map { !Calendar.current.isDate(first, inSameDayAs: $0) } } ?? false
+        updatePeople()
         updateGroups()
     }
 
@@ -233,10 +466,20 @@ final class AppModel {
         case .scenes: [.scene]
         }
         let order = Dictionary(uniqueKeysWithValues: data.photos.enumerated().map { ($1.id, $0) })
-        let verdict: Verdict? = switch filter { case .all: nil; case .undecided: .undecided; case .keep: .keep; case .reject: .reject }
+        let verdict: Verdict? = switch filter { case .all: nil; case .undecided: .undecided; case .keep: .keep; case .reject: .reject; case .starred: nil }
+        let matches = matchesSearch(), needsStars = filter == .starred
+        func isVisible(_ id: String) -> Bool {
+            (matches?.contains(id) ?? true) && (verdict.map { decision(id).verdict == $0 } ?? true) && (!needsStars || decision(id).stars > 0)
+        }
+        visible = data.photos.map(\.id).filter(isVisible)
+        if self.order == .score {
+            let totals = Dictionary(uniqueKeysWithValues: visible.map { id in (id, data.scores[id].map { Scoring.total($0) } ?? -1) })
+            visible.sort { (decision($0).stars, totals[$0]!) > (decision($1).stars, totals[$1]!) }
+        }
+        selection?.formIntersection(visible)
         groups = data.groups.filter { kinds.contains($0.kind) }.compactMap { group in
             var group = group
-            if let verdict { group.photoIDs.removeAll { decision($0).verdict != verdict } }
+            group.photoIDs.removeAll { !isVisible($0) }
             return group.photoIDs.isEmpty ? nil : group
         }.sorted { (order[$0.photoIDs[0]] ?? 0) < (order[$1.photoIDs[0]] ?? 0) }
         if group == nil {
@@ -266,6 +509,21 @@ final class AppModel {
         decision.reason = nil
         save(verdict.title, decisions: [decision])
         if decision.byUser, let ids = group?.photoIDs, let index = ids.firstIndex(of: photoID), index + 1 < ids.count { self.photoID = ids[index + 1] }
+    }
+
+    /// Decides for several photos in one step that can be undone.
+    func decide(_ verdict: Verdict, for ids: Set<String>) {
+        save(verdict.title, decisions: ids.map {
+            var decision = decision($0)
+            (decision.verdict, decision.byUser, decision.reason) = (verdict, verdict != .undecided, nil)
+            return decision
+        })
+        updateGroups()
+    }
+
+    func rate(_ stars: Int, for ids: Set<String>) {
+        save("Sterne", decisions: ids.map { var decision = decision($0); decision.stars = stars; return decision })
+        updateGroups()
     }
 
     func rate(_ stars: Int) {
@@ -358,6 +616,16 @@ final class AppModel {
         var edit = edit(photoID)
         edit.finished.toggle()
         save("Als fertig markieren", edits: [edit])
+    }
+
+    /// Exposure and white balance for the current photo or for a whole selection.
+    func autoCorrect(_ ids: [String]) {
+        run("Fotos werden korrigiert", total: ids.count) { engine in
+            let report = self.report()
+            let edits = try await engine.autoCorrect(ids, mode: self.powerMode) { report($0, ids.count) }
+            try Task.checkCancellation()
+            self.save("Auto-Korrektur", edits: edits)
+        }
     }
 
     func copyLook() { copiedLook = photoID.map { edit($0).adjustments } }
@@ -470,6 +738,9 @@ final class AppModel {
     // MARK: Jobs and messages
 
     var isWorking: Bool { job != nil }
+    /// Analysis makes way for other work, copies and exports do not.
+    var isBlocked: Bool { isWorking && !isAnalyzing }
+    var canAutoCull: Bool { !data.scores.isEmpty && data.scores.count + Set(data.failures.map(\.photoID)).count >= data.photos.count }
 
     func cancelJob() { task?.cancel() }
 
@@ -496,12 +767,16 @@ final class AppModel {
 
     private func report() -> @Sendable (Int, Int) -> Void {
         { done, total in
-            Task { @MainActor in
-                guard self.job != nil else { return }
-                self.job?.total = total
-                self.job?.done = max(self.job?.done ?? 0, done)
-            }
+            Task { @MainActor in self.advanceJob(to: done, of: total) }
         }
+    }
+
+    /// Reports may arrive out of order. Works on a copy, because reading `job` while changing it in place crashes.
+    private func advanceJob(to done: Int, of total: Int) {
+        guard var job else { return }
+        job.done = job.total == total ? max(job.done, done) : done
+        job.total = total
+        self.job = job
     }
 
     private static func background<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {

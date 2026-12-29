@@ -4,10 +4,12 @@
 @_exported import ExportKit
 @_exported import FramIQCore
 @_exported import ImportKit
+@_exported import PeopleKit
 @_exported import PerformanceKit
 @_exported import ProjectStore
 import CoreImage
 import Foundation
+import ImageIO
 
 /// Connects the modules: everything the app and the command line tool do with a project.
 public final class ProjectEngine: Sendable {
@@ -84,6 +86,59 @@ public final class ProjectEngine: Sendable {
         if !needAnalysis.isEmpty || snapshot.groups.isEmpty { try regroup() }
     }
 
+    /// Recognizes what is in the photos, for the search. Can be cancelled and resumed.
+    public func readContents(mode: PowerMode, progress: @escaping @Sendable (_ done: Int, _ total: Int) -> Void = { _, _ in }) async throws {
+        try store.discardContents(notMatching: ContentReader.version)
+        let analyzed = try store.snapshot().scores
+        let open = try store.openPhotos(for: .content).filter { analyzed[$0.id] != nil }
+        let done = Counter(0), reader = ContentReader()
+        await JobRunner.run(open, reason: "Bildinhalte werden erkannt", limit: JobRunner.backgroundLimit(mode: mode)) { [self] photo in
+            if let image = previews.load(photo.id, .preview) { try? store.save(await reader.read(image, photoID: photo.id)) }
+            progress(done.increment(), open.count)
+        }
+    }
+
+    /// Measures new faces and sorts them into people. Does nothing unless the user turned this on for the project.
+    public func recognizePeople(progress: @escaping @Sendable (_ done: Int, _ total: Int) -> Void = { _, _ in }) async throws {
+        let snapshot = try store.snapshot()
+        guard snapshot.info.recognizesPeople else { return }
+        let measured = Set(try store.faceprints().keys)
+        let open = snapshot.photos.compactMap { photo -> (photoID: String, faces: [Face])? in
+            let faces = (snapshot.faces[photo.id] ?? []).filter { !measured.contains($0.id) }
+            return faces.isEmpty ? nil : (photo.id, faces)
+        }
+        if !open.isEmpty {
+            let recognizer = try FaceRecognizer(model: await FaceModel.load())
+            for (index, item) in open.enumerated() {
+                try Task.checkCancellation()
+                guard let image = previews.load(item.photoID, .preview) else { continue }
+                let size = CGSize(width: image.width, height: image.height)
+                var prints: [Faceprint] = []
+                for face in item.faces {
+                    let vector = FaceRecognizer.isUsable(face, in: size) ? await recognizer.vector(for: face.rect, in: image) : nil
+                    prints.append(Faceprint(faceID: face.id, values: vector ?? []))
+                }
+                try store.save(prints)
+                progress(index + 1, open.count)
+            }
+        }
+
+        let vectors = try store.faceprints().filter { !$0.value.isEmpty }
+        let faces = try store.snapshot().faces.values.joined()
+        var known: [String: [[Float]]] = [:], new: [String: [Float]] = [:]
+        for face in faces {
+            guard let vector = vectors[face.id] else { continue }
+            if let person = face.personID { known[person, default: []].append(vector) } else { new[face.id] = vector }
+        }
+        let sorted = FaceClustering.sort(new: new, known: known)
+        let people = sorted.groups.map { _ in Person() }
+        let tags = sorted.joined.flatMap { person, faces in faces.map { PersonTag(faceID: $0, personID: person) } }
+            + zip(people, sorted.groups).flatMap { person, faces in faces.map { PersonTag(faceID: $0, personID: person.id) } }
+        // The user may have turned people off in the meantime.
+        guard try store.snapshot().info.recognizesPeople else { return }
+        try store.assign(tags, newPeople: people)
+    }
+
     public func regroup(settings: GroupingSettings = .init()) throws {
         let snapshot = try store.snapshot(), embeddings = try store.embeddings()
         let items = snapshot.photos.map { GroupingItem(photo: $0, scores: snapshot.scores[$0.id], embedding: embeddings[$0.id]) }
@@ -110,8 +165,8 @@ public final class ProjectEngine: Sendable {
     public struct Opened: Sendable {
         public let developed: DevelopedImage
         public let look: CameraLook?
-        public func render(_ adjustments: Adjustments, lut: PreparedLUT?, applyCrop: Bool = true) -> CIImage {
-            Renderer.render(developed.image, adjustments, look: look, lut: lut, applyCrop: applyCrop)
+        public func render(_ adjustments: Adjustments, lut: PreparedLUT?, mask: CIImage? = nil, applyCrop: Bool = true) -> CIImage {
+            Renderer.render(developed.image, adjustments, look: look, lut: lut, mask: mask, applyCrop: applyCrop)
         }
     }
 
@@ -126,6 +181,40 @@ public final class ProjectEngine: Sendable {
                 .flatMap { CameraLook(raw: $0, jpeg: reference) }
         }
         return Opened(developed: developed, look: look)
+    }
+
+    /// Subject mask of a photo, computed once. `nil` if the photo has no clear subject.
+    public func mask(for photoID: String) async throws -> CIImage? {
+        let file = store.masksURL.appending(path: "\(photoID).png")
+        // The values are amounts, not colors.
+        if let known = CIImage(contentsOf: file, options: [.colorSpace: NSNull()]) { return known }
+        guard let preview = previews.load(photoID, .preview), let mask = try await SubjectMask.create(for: preview) else { return nil }
+        if let target = CGImageDestinationCreateWithURL(file as CFURL, "public.png" as CFString, 1, nil) {
+            CGImageDestinationAddImage(target, mask, nil)
+            CGImageDestinationFinalize(target)
+        }
+        return CIImage(cgImage: mask, options: [.colorSpace: NSNull()])
+    }
+
+    /// Exposure and white balance for each photo. Photos that cannot be opened are left out.
+    public func autoCorrect(_ photoIDs: [String], mode: PowerMode, progress: @escaping @Sendable (Int) -> Void = { _ in }) async throws -> [Edit] {
+        let snapshot = try store.snapshot(), wanted = Set(photoIDs)
+        let edits = Collector<Edit>(), done = Counter(0)
+        await JobRunner.run(snapshot.photos.filter { wanted.contains($0.id) }, reason: "Fotos werden korrigiert", limit: JobRunner.backgroundLimit(mode: mode)) { [self] photo in
+            autoreleasepool {
+                var edit = snapshot.edits[photo.id] ?? Edit(photoID: photo.id)
+                // A camera JPEG looks like its preview. A RAW has to be developed, because it looks different.
+                let image = photo.rawPath == nil ? previews.load(photo.id, .preview).map { CIImage(cgImage: $0) }
+                    : snapshot.sources[photo.sourceID].flatMap { try? open(photo, source: $0, longEdge: 512).developed.image }
+                let faces = (snapshot.faces[photo.id] ?? []).filter(\.isMain).map(\.rect)
+                if let image, let suggestion = AutoCorrection.suggest(for: image, faces: faces, keeping: edit.adjustments) {
+                    edit.adjustments = suggestion
+                    edits.append(edit)
+                }
+            }
+            progress(done.increment())
+        }
+        return edits.values
     }
 
     public func importLUT(_ file: URL, input: LUTInput) throws -> LUTRecord {
@@ -151,21 +240,21 @@ public final class ProjectEngine: Sendable {
         let items = photoIDs.enumerated().compactMap { index, id in photos[id].map { (number: index + 1, photo: $0) } }
         await JobRunner.run(items, reason: "Fotos werden exportiert", limit: JobRunner.backgroundLimit(mode: mode)) { [self] item in
             do {
+                let photo = item.photo, adjustments = snapshot.edits[photo.id]?.adjustments ?? .neutral
+                let mask = adjustments.needsMask ? try await self.mask(for: photo.id) : nil
                 try autoreleasepool {
-                    let photo = item.photo
                     guard let source = snapshot.sources[photo.sourceID] else { throw DevelopError.unsupported }
-                    let adjustments = snapshot.edits[photo.id]?.adjustments ?? .neutral
                     let lut = adjustments.lutID.flatMap { luts[$0] }
                     let opened = try open(photo, source: source, flat: lut.map { $0.input != .rec709 } ?? false)
                     let original = source.url.appending(path: photo.primaryPath)
                     let name = settings.name(for: photo, number: item.number)
-                    try Exporter.write(opened.render(adjustments, lut: lut), original: original, name: name, to: folder, settings: settings)
+                    try Exporter.write(opened.render(adjustments, lut: lut, mask: mask), original: original, name: name, to: folder, settings: settings)
                     let size = opened.developed.image.extent
                     for crop in settings.socialCrops {
                         var framed = adjustments
                         framed.crop = crop.rect(width: Int(size.width), height: Int(size.height), focusX: snapshot.scores[photo.id]?.focusX ?? 0.5,
                                                 focusY: snapshot.scores[photo.id]?.focusY ?? 0.5, within: adjustments.crop)
-                        try Exporter.write(opened.render(framed, lut: lut), original: original,
+                        try Exporter.write(opened.render(framed, lut: lut, mask: mask), original: original,
                                            name: name + "_" + crop.rawValue.replacing(":", with: "x"), to: folder, settings: settings)
                     }
                 }
@@ -204,6 +293,7 @@ public final class ProjectEngine: Sendable {
                 }
                 gone.append(photo.id)
                 for size in PreviewStore.Size.allCases { try? FileManager.default.removeItem(at: previews.url(photo.id, size)) }
+                try? FileManager.default.removeItem(at: store.masksURL.appending(path: "\(photo.id).png"))
             } catch { failures.append(ExportFailure(photoID: photo.id, message: error.localizedDescription)) }
         }
         try store.remove(photoIDs: gone)

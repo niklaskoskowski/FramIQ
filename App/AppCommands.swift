@@ -5,7 +5,7 @@ struct AppCommands: Commands {
     let model: AppModel
 
     /// Plain keys must not fire while a sheet, an alert or a text field is in use.
-    private var canUseKeys: Bool { model.photoID != nil && model.mode != .export && model.sheet == nil && model.alert == nil }
+    private var canUseKeys: Bool { model.photoID != nil && (model.mode == .cull || model.mode == .edit) && !model.isSearching && model.sheet == nil && model.alert == nil }
 
     var body: some Commands {
         CommandGroup(after: .appInfo) {
@@ -16,10 +16,15 @@ struct AppCommands: Commands {
             Button("Projekt öffnen …") { model.chooseProject() }.keyboardShortcut("o")
             Button("Projekt schließen") { model.close() }.disabled(model.engine == nil)
             Divider()
+            Button("Projektdatei sichern") { model.saveProjectFile() }.keyboardShortcut("s").disabled(model.engine == nil)
+            Button("Projektdatei sichern unter …") { model.saveProjectFile(asNew: true) }.keyboardShortcut("s", modifiers: [.command, .shift]).disabled(model.engine == nil)
+            Button("Projektdetails …") { model.sheet = .details }.disabled(model.engine == nil)
+            Divider()
             Button("Fotos hinzufügen …") { model.chooseFolders() }.keyboardShortcut("i").disabled(model.engine == nil)
             Button("Von Karte kopieren …") { model.sheet = .copyCard }.keyboardShortcut("i", modifiers: [.command, .shift]).disabled(model.engine == nil)
             Button("Verschobenen Ordner suchen …") { model.relinkMissingSource() }.disabled(model.missingSources.isEmpty)
             Divider()
+            Button("Gesichtsdaten löschen …") { model.deletePeople() }.disabled(!model.data.info.recognizesPeople || model.isWorking)
             Button("Abgelehnte Fotos in den Papierkorb legen …") { model.trashRejected() }.disabled(model.rejected.isEmpty || model.isWorking)
         }
         CommandGroup(replacing: .undoRedo) {
@@ -53,6 +58,10 @@ struct AppCommands: Commands {
                 Button("Vergleichen") { model.cycleComparison() }.keyboardShortcut("c", modifiers: []).disabled(model.mode != .cull)
             }
             .disabled(!canUseKeys)
+            Divider()
+            Button("Licht und Farbe automatisch") { if let id = model.photoID { model.autoCorrect([id]) } }
+                .keyboardShortcut("u").disabled(model.photoID == nil || model.isBlocked)
+            Button("Alle behaltenen Fotos automatisch korrigieren") { model.autoCorrect(model.kept) }.disabled(model.kept.isEmpty || model.isBlocked)
             Divider()
             Group {
                 Button("Look kopieren") { model.copyLook() }.keyboardShortcut("c", modifiers: [.command, .shift])

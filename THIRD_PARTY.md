@@ -5,10 +5,12 @@ FramIQ itself is MIT licensed. It builds on the work below. This list only conta
 | Project | Used for | License |
 |---|---|---|
 | [GRDB.swift](https://github.com/groue/GRDB.swift) 7.12.1 | SQLite project database | MIT |
+| [SFace](https://github.com/opencv/opencv_zoo/tree/main/models/face_recognition_sface) (OpenCV Zoo, 2021dec) | Recognizing the same person | Apache 2.0 |
 | [Facet](https://github.com/ncoevoet/facet) | Ideas, start values for grouping, score weights and genre profiles | MIT |
 
 Face, aesthetics, similarity and saliency models are part of macOS (Apple Vision). RAW files are developed by Apple's
-Core Image. No model weights are downloaded or shipped.
+Core Image. No model weights are shipped.
+SFace is downloaded from OpenCV once, when a user turns on people, and checked against a fixed SHA-256.
 
 The S-Log3/S-Gamut3.Cine and F-Log2 curves follow the formulas published by Sony and Fujifilm.
 
@@ -55,3 +57,9 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+## SFace
+
+Copyright OpenCV and the SFace authors (Yaoyao Zhong and others). Licensed under the
+[Apache License 2.0](https://github.com/opencv/opencv_zoo/blob/main/models/face_recognition_sface/LICENSE).
+FramIQ uses the file unchanged.

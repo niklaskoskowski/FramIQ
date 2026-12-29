@@ -11,8 +11,23 @@ extension Decision: FetchableRecord, PersistableRecord { public static let datab
 extension PhotoGroup: FetchableRecord, PersistableRecord { public static let databaseTableName = "groups" }
 extension Edit: FetchableRecord, PersistableRecord { public static let databaseTableName = "edits" }
 extension LUTRecord: FetchableRecord, PersistableRecord { public static let databaseTableName = "luts" }
+extension Person: FetchableRecord, PersistableRecord { public static let databaseTableName = "people" }
+extension PhotoContent: FetchableRecord, PersistableRecord { public static let databaseTableName = "contents" }
+extension ProjectInfo: FetchableRecord, PersistableRecord { public static let databaseTableName = "project" }
 
-public enum JobKind: String, Codable, Sendable { case preview, analysis }
+/// Numbers that describe a face. Kept apart, so they can be deleted completely.
+public struct Faceprint: Codable, Sendable, Hashable, FetchableRecord, PersistableRecord {
+    public static let databaseTableName = "faceprints"
+    public var faceID: String
+    /// Empty if the face could not be measured.
+    public var vector: Data
+    public init(faceID: String, values: [Float]) { self.faceID = faceID; vector = values.withUnsafeBytes { Data($0) } }
+    public var values: [Float] {
+        [Float](unsafeUninitializedCapacity: vector.count / 4) { buffer, count in count = vector.copyBytes(to: buffer) / 4 }
+    }
+}
+
+public enum JobKind: String, Codable, Sendable { case preview, analysis, content }
 public enum JobState: String, Codable, Sendable { case done, failed }
 
 /// Progress of one step for one photo. Without a row the step is still open, which is what makes jobs resumable.
@@ -36,5 +51,7 @@ struct HistoryRecord: Codable, FetchableRecord, MutablePersistableRecord {
     var undone = false
     var decisions: [Change<Decision>] = []
     var edits: [Change<Edit>] = []
+    var people: [Change<Person>] = []
+    var tags: [Change<PersonTag>] = []
     mutating func didInsert(_ inserted: InsertionSuccess) { id = inserted.rowID }
 }

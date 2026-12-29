@@ -151,3 +151,91 @@ struct BlankImageTests {
         #expect(!RAWDeveloper.isBlank(spot.composited(over: solid(0.7, 0.7, 0.7, width: 600, height: 400))))
     }
 }
+
+struct AutoCorrectionTests {
+    /// Gray wall, brighter and darker areas, and optionally a face in the middle.
+    private func scene(_ gain: (Double, Double, Double) = (1, 1, 1), skin: (Double, Double, Double)? = nil) -> CIImage {
+        func patch(_ v: (Double, Double, Double), _ rect: CGRect) -> CIImage {
+            solid(v.0 * gain.0, v.1 * gain.1, v.2 * gain.2, width: Int(rect.width), height: Int(rect.height)).transformed(by: .init(translationX: rect.minX, y: rect.minY))
+        }
+        var image = patch((0.46, 0.46, 0.46), CGRect(x: 0, y: 0, width: 300, height: 200))
+        image = patch((0.8, 0.8, 0.8), CGRect(x: 0, y: 0, width: 60, height: 60)).composited(over: image)
+        if let skin { image = patch(skin, CGRect(x: 100, y: 50, width: 100, height: 100)).composited(over: image) }
+        return image
+    }
+    private let face = UnitRect(x: 1 / 3, y: 0.25, width: 1 / 3, height: 0.5)
+
+    @Test func leavesAGoodPhotoAlone() throws {
+        let result = try #require(AutoCorrection.suggest(for: scene(), faces: []))
+        #expect(abs(result.temperature) <= 2 && abs(result.tint) <= 2 && abs(result.exposure) <= 0.1)
+    }
+
+    @Test func removesMostOfACast() throws {
+        let warm = try #require(AutoCorrection.suggest(for: scene((1.08, 1, 0.9)), faces: []))
+        #expect(warm.temperature < -5)
+        let green = try #require(AutoCorrection.suggest(for: scene((0.95, 1.05, 0.95)), faces: []))
+        #expect(green.tint > 5)
+    }
+
+    @Test func brightensAndDarkens() throws {
+        #expect(try #require(AutoCorrection.suggest(for: scene((0.5, 0.5, 0.5)), faces: [])).exposure > 0.4)
+        #expect(try #require(AutoCorrection.suggest(for: scene((1.2, 1.2, 1.2)), faces: [])).exposure < 0)
+    }
+
+    /// Light and dark skin are both fine as they are.
+    @Test(arguments: [(0.87, 0.70, 0.60), (0.76, 0.57, 0.45), (0.45, 0.31, 0.24)])
+    func leavesEverySkinToneAlone(skin: (Double, Double, Double)) throws {
+        let result = try #require(AutoCorrection.suggest(for: scene(skin: skin), faces: [face]))
+        #expect(abs(result.temperature) <= 6 && abs(result.tint) <= 6 && abs(result.exposure) <= 0.15)
+    }
+
+    @Test func keepsTheRestOfTheEdit() throws {
+        var edit = Adjustments()
+        edit.contrast = 20; edit.exposure = 3
+        let result = try #require(AutoCorrection.suggest(for: scene(), faces: [], keeping: edit))
+        #expect(result.contrast == 20 && result.exposure < 1)
+    }
+}
+
+struct MaskTests {
+    private func pixel(_ image: CIImage, x: Int, y: Int) throws -> [Int] {
+        let picture = try #require(Renderer.cgImage(image)), data = try #require(picture.dataProvider?.data as Data?)
+        let i = y * picture.bytesPerRow + x * 4
+        return (0..<3).map { Int(data[i + $0]) }
+    }
+    /// Subject on the left half; the mask is smaller than the picture on purpose.
+    private var mask: CIImage {
+        solid(1, 1, 1, width: 50, height: 100).composited(over: solid(0, 0, 0, width: 100, height: 100))
+    }
+
+    @Test func changesOnlyTheChosenSide() throws {
+        let gray = solid(0.4, 0.4, 0.4, width: 200, height: 200)
+        var a = Adjustments()
+        a.subjectExposure = 1
+        let brighter = Renderer.render(gray, a, mask: mask), before = try pixel(gray, x: 150, y: 100)
+        #expect(try pixel(brighter, x: 40, y: 100)[0] > before[0] + 30)
+        #expect(try abs(pixel(brighter, x: 160, y: 100)[0] - before[0]) <= 1)
+        a = Adjustments(); a.backgroundExposure = -1
+        let darker = Renderer.render(gray, a, mask: mask)
+        #expect(try abs(pixel(darker, x: 40, y: 100)[0] - before[0]) <= 1)
+        #expect(try pixel(darker, x: 160, y: 100)[0] < before[0] - 20)
+    }
+
+    @Test func blurredBackgroundHasNoHalo() throws {
+        let picture = solid(0.9, 0.1, 0.1, width: 100, height: 200).composited(over: solid(0.2, 0.2, 0.8, width: 200, height: 200))
+        var a = Adjustments()
+        a.backgroundBlur = 100
+        let result = Renderer.render(picture, a, mask: mask)
+        // Right next to the subject the background stays blue.
+        let color = try pixel(result, x: 104, y: 100)
+        #expect(color[0] < 80 && color[2] > 180)
+        #expect(try pixel(result, x: 40, y: 100)[0] > 200)
+    }
+
+    @Test func readsEditsFromOlderVersions() throws {
+        let old = try JSONDecoder().decode(Adjustments.self, from: Data(#"{"exposure":1.5,"contrast":10}"#.utf8))
+        #expect(old.exposure == 1.5 && old.backgroundBlur == 0 && old.bands.count == 8)
+        #expect(throws: DecodingError.self) { try JSONDecoder().decode(Adjustments.self, from: Data(#"{"curve":[0,1]}"#.utf8)) }
+        #expect(try JSONDecoder().decode(Adjustments.self, from: JSONEncoder().encode(old)) == old)
+    }
+}

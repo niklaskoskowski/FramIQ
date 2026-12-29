@@ -13,8 +13,9 @@ public enum Renderer {
         return CIContext(mtlDevice: device, options: options)
     }()
 
-    /// Order: RAW → framing → exposure and white balance → camera look → sliders → LUT → vignette and grain.
-    public static func render(_ base: CIImage, _ a: Adjustments, look: CameraLook? = nil, lut: PreparedLUT? = nil, applyCrop: Bool = true) -> CIImage {
+    /// Order: RAW → framing → exposure and white balance → camera look → sliders → LUT → subject and background → vignette and grain.
+    /// - Parameter mask: white where the subject is, any size.
+    public static func render(_ base: CIImage, _ a: Adjustments, look: CameraLook? = nil, lut: PreparedLUT? = nil, mask: CIImage? = nil, applyCrop: Bool = true) -> CIImage {
         var image = frame(base, a, applyCrop: applyCrop)
         let extent = image.extent
         if a.exposure != 0 || a.temperature != 0 || a.tint != 0 {
@@ -29,6 +30,10 @@ public enum Renderer {
         let transform = ColorTransform(a)
         if !transform.isIdentity { image = ColorCube(size: 33, transform.callAsFunction).apply(to: image, in: displayP3) }
         if let lut { image = lut.apply(to: image, strength: a.lutStrength) }
+        if a.needsMask, let mask, !mask.extent.isEmpty {
+            let fitted = mask.transformed(by: CGAffineTransform(scaleX: base.extent.width / mask.extent.width, y: base.extent.height / mask.extent.height))
+            image = separated(image, a, mask: frame(fitted, a, applyCrop: applyCrop), extent: extent)
+        }
         if a.vignette != 0 {
             let vignette = CIFilter.vignetteEffect()
             vignette.inputImage = image
@@ -40,6 +45,34 @@ public enum Renderer {
         }
         if a.grain > 0 { image = grained(image, amount: a.grain / 100, extent: extent) }
         return image.cropped(to: extent)
+    }
+
+    private static func separated(_ image: CIImage, _ a: Adjustments, mask: CIImage, extent: CGRect) -> CIImage {
+        func brightened(_ image: CIImage, _ stops: Double) -> CIImage {
+            stops == 0 ? image : image.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: stops])
+        }
+        var background = image
+        if a.backgroundBlur > 0 {
+            // Cut the subject out first, otherwise its colors bleed into the background as a halo.
+            let hole = CIFilter.blendWithMask()
+            hole.inputImage = CIImage.empty()
+            hole.backgroundImage = image
+            hole.maskImage = mask
+            let radius = a.backgroundBlur / 100 * max(extent.width, extent.height) * 0.012
+            background = (hole.outputImage ?? image).clampedToExtent()
+                .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: radius])
+                // Opaque again: spreads the surrounding colors into the hole.
+                .applyingFilter("CIColorMatrix", parameters: ["inputAVector": CIVector(x: 0, y: 0, z: 0, w: 0), "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: 1)])
+                .cropped(to: extent)
+        }
+        if a.backgroundSaturation != 0 {
+            background = background.applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 1 + a.backgroundSaturation / 100])
+        }
+        let blend = CIFilter.blendWithMask()
+        blend.inputImage = brightened(image, a.subjectExposure)
+        blend.backgroundImage = brightened(background, a.backgroundExposure)
+        blend.maskImage = mask
+        return blend.outputImage ?? image
     }
 
     static func frame(_ image: CIImage, _ a: Adjustments, applyCrop: Bool) -> CIImage {

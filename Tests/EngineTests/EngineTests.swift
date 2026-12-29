@@ -156,4 +156,144 @@ import Testing
         try Data("different".utf8).write(to: other)
         #expect(try VerifiedCopy.copy(other, to: main).lastPathComponent == "DEMO0001-2.JPG")
     }
+
+    // MARK: Project file
+
+    private func json(_ url: URL) throws -> [String: Any] {
+        try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+    }
+
+    @Test func rebuildsAProjectFromItsFile() async throws {
+        let file = folder.appending(path: "Test.iq"), copy = folder.appending(path: "Copy.framiq")
+        let before: ProjectStore.Snapshot
+        do {
+            let engine = ProjectEngine(store: try .create(at: project))
+            try engine.addFolder(photos)
+            let id = try #require(engine.store.snapshot().photos.first?.id)
+            var edit = Edit(photoID: id)
+            edit.adjustments.backgroundBlur = 30
+            try engine.store.apply("A", decisions: [Decision(photoID: id, verdict: .keep, stars: 4, byUser: true)], edits: [edit])
+            var info = try engine.store.snapshot().info
+            info.client = "Demo"; info.recognizesPeople = true
+            try engine.store.update(info)
+            try engine.store.assign([], newPeople: [Person(name: "Geheimer Name")])
+            try engine.saveProjectFile(to: file)
+            before = try engine.store.snapshot()
+        }
+        #expect(try json(file)["format"] as? String == "framiq-project")
+        #expect(try !String(contentsOf: file, encoding: .utf8).contains("Geheimer Name"))
+
+        let engine = try ProjectEngine.restore(ProjectFile(contentsOf: file), from: file, to: copy), after = try engine.store.snapshot()
+        #expect(after.photos == before.photos)
+        #expect(after.decisions == before.decisions && after.edits == before.edits && after.sources == before.sources)
+        #expect(after.info.id == before.info.id && after.info.client == "Demo" && !after.info.recognizesPeople)
+        #expect(after.people.isEmpty)
+        try await engine.process(mode: .maximum)
+        #expect(try engine.store.snapshot().scores.count == 12)
+    }
+
+    @Test func findsPhotosAfterTheyMoved() throws {
+        let file = folder.appending(path: "Test.iq")
+        try FileManager.default.createDirectory(at: folder.appending(path: "Archiv/2026"), withIntermediateDirectories: true)
+        let engine = ProjectEngine(store: try .create(at: project)), moved = folder.appending(path: "Archiv/2026/Shooting")
+        try engine.addFolder(photos)
+        try engine.saveProjectFile(to: file)
+        try FileManager.default.moveItem(at: photos, to: moved)
+        let missing = try #require(engine.sourceStatus().first)
+        #expect(missing.found == 0 && missing.total == 13)
+        #expect(throws: ProjectFileError.self) { try engine.relink(missing.source, near: self.project) }
+        // A folder further up is enough.
+        #expect(try engine.relink(missing.source, near: folder.appending(path: "Archiv")).found == 13)
+        #expect(try engine.sourceStatus().first?.found == 13)
+        #expect(try engine.store.snapshot().sources.values.first.map { $0.url.resolvingSymlinksInPath().path } == moved.resolvingSymlinksInPath().path)
+    }
+
+    @Test func findsPhotosNextToTheProjectFile() throws {
+        do {
+            let engine = ProjectEngine(store: try .create(at: project))
+            try engine.addFolder(photos)
+            try engine.saveProjectFile(to: folder.appending(path: "Test.iq"))
+        }
+        // Everything moves to another disk together.
+        let other = folder.appending(path: "Other")
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        for name in ["Test.iq", "photos"] { try FileManager.default.moveItem(at: folder.appending(path: name), to: other.appending(path: name)) }
+        let file = other.appending(path: "Test.iq")
+        let engine = try ProjectEngine.restore(ProjectFile(contentsOf: file), from: file, to: folder.appending(path: "New.framiq"))
+        #expect(try engine.sourceStatus().first?.found == 13)
+    }
+
+    @Test(arguments: ["../../secret.jpg", "/etc/secret.jpg"]) func refusesPathsOutsideTheFolder(path: String) throws {
+        let file = folder.appending(path: "Test.iq"), engine = ProjectEngine(store: try .create(at: project))
+        try engine.addFolder(photos)
+        try engine.saveProjectFile(to: file)
+        var content = try engine.projectFile(savedTo: file)
+        content.photos[0].photo.jpegPath = path
+        try content.write(to: file)
+        #expect(throws: ProjectFileError.self) { try ProjectFile(contentsOf: file) }
+        try Data(#"{"format":"framiq-project","version":99}"#.utf8).write(to: file)
+        #expect(throws: ProjectFileError.self) { try ProjectFile(contentsOf: file) }
+        try Data("{}".utf8).write(to: file)
+        #expect(throws: ProjectFileError.self) { try ProjectFile(contentsOf: file) }
+    }
+
+    // MARK: People and contents
+
+    @Test func peopleCanBeUndoneAndDeletedForGood() throws {
+        var store: ProjectStore? = try .create(at: project)
+        try ProjectEngine(store: store!).addFolder(photos)
+        let photo = try #require(store!.snapshot().photos.first?.id)
+        let face = Face(photoID: photo, rect: UnitRect(x: 0.2, y: 0.2, width: 0.2, height: 0.2))
+        try store!.save(scores: Scores(photoID: photo), faces: [face], embedding: nil)
+        let marker: [Float] = [0.12345678, 0.87654321, 0.11223344, 0.99887766]
+        try store!.save([Faceprint(faceID: face.id, values: marker)])
+        let a = Person(), b = Person()
+        try store!.assign([PersonTag(faceID: face.id, personID: a.id)], newPeople: [a, b])
+        try store!.apply("Name", people: [Person(id: a.id, name: "Zacharias Testname")])
+        try store!.apply("Zusammenführen", tags: [PersonTag(faceID: face.id, personID: b.id)])
+        #expect(try store!.snapshot().faces[photo]?.first?.personID == b.id)
+        _ = try store!.undo()
+        #expect(try store!.snapshot().faces[photo]?.first?.personID == a.id)
+        _ = try store!.undo()
+        #expect(try store!.snapshot().people[a.id]?.name == nil)
+        _ = try store!.redo()
+
+        // A new analysis finds the same face again, slightly moved.
+        try store!.save(scores: Scores(photoID: photo), faces: [Face(photoID: photo, rect: UnitRect(x: 0.21, y: 0.2, width: 0.2, height: 0.2))], embedding: nil)
+        #expect(try store!.snapshot().faces[photo]?.first?.personID == a.id)
+        try store!.save([Faceprint(faceID: face.id, values: marker)])
+
+        // Opening again creates a backup that contains the name.
+        store = nil
+        store = try .open(at: project)
+        func files() throws -> [URL] {
+            try #require(FileManager.default.enumerator(at: project, includingPropertiesForKeys: nil)).compactMap { $0 as? URL }.filter { $0.lastPathComponent.contains("sqlite") }
+        }
+        let traces = [Data("Zacharias Testname".utf8), marker.withUnsafeBytes { Data($0) }]
+        #expect(try files().count { file in try traces.allSatisfy { try Data(contentsOf: file).range(of: $0) != nil } } == 2)
+        try store!.deletePeople()
+        #expect(try files().allSatisfy { file in try traces.allSatisfy { try Data(contentsOf: file).range(of: $0) == nil } })
+        #expect(try store!.snapshot().people.isEmpty)
+    }
+
+    @Test func readsContentsOnce() async throws {
+        let engine = try await processed()
+        try await engine.readContents(mode: .maximum)
+        #expect(try engine.store.snapshot().contents.count == 12)
+        #expect(try engine.store.openPhotos(for: .content).count == 1)
+    }
+
+    @Test func peopleStayOffUntilTurnedOn() async throws {
+        let engine = try await processed()
+        try await engine.recognizePeople()
+        #expect(try engine.store.faceprints().isEmpty)
+    }
+
+    @Test func correctsWithoutTouchingOtherEdits() async throws {
+        let engine = try await processed()
+        let ids = try engine.store.snapshot().photos.filter { $0.baseName != DemoShoot.broken }.map(\.id)
+        let edits = try await engine.autoCorrect(ids, mode: .maximum)
+        #expect(edits.count == 12)
+        #expect(edits.allSatisfy { abs($0.adjustments.exposure) <= 1.5 && $0.adjustments.contrast == 0 })
+    }
 }

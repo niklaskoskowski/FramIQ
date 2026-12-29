@@ -4,11 +4,20 @@ import SwiftUI
 struct ProjectView: View {
     @Environment(AppModel.self) private var model
     @AppStorage("showInspector") private var showInspector = true
+    @FocusState private var isSearching: Bool
 
     var body: some View {
         @Bindable var model = model
         NavigationSplitView {
-            GroupSidebar().navigationSplitViewColumnWidth(min: 200, ideal: 230, max: 320)
+            Group {
+                if model.mode == .people { PeopleSidebar() } else {
+                    GroupSidebar()
+                        .searchable(text: $model.search, tokens: $model.searchTokens, placement: .sidebar, prompt: "Auto, Bühne, Text im Bild") { Text($0.name) }
+                        .searchFocused($isSearching)
+                }
+            }
+            .navigationSplitViewColumnWidth(min: 200, ideal: 230, max: 320)
+            .onChange(of: isSearching) { _, value in model.isSearching = value }
         } detail: {
             Group {
                 if model.data.photos.isEmpty && !model.isWorking {
@@ -20,7 +29,9 @@ struct ProjectView: View {
                     }
                 } else {
                     switch model.mode {
+                    case .gallery: GalleryView()
                     case .cull: CullView(showInspector: $showInspector)
+                    case .people: PeopleView()
                     case .edit: EditView(showInspector: $showInspector)
                     case .export: ExportView()
                     }
@@ -41,6 +52,7 @@ struct ProjectView: View {
             switch sheet {
             case .autoCull: AutoCullSheet()
             case .copyCard: CopyCardSheet()
+            case .details: ProjectDetailsSheet()
             }
         }
     }
@@ -86,10 +98,12 @@ private struct GroupRow: View {
         HStack(spacing: 10) {
             Thumbnail(photoID: cover).frame(width: 60, height: 40)
             VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                if group.photoIDs.count > 1 {
-                    Text("\(group.photoIDs.count) Fotos").font(.caption).foregroundStyle(.secondary)
+                Text(title).lineLimit(1)
+                HStack(spacing: 8) {
+                    if model.spansSeveralDays, let date { Text(date, format: .dateTime.hour().minute()) }
+                    if group.photoIDs.count > 1 { Text("\(group.photoIDs.count) Fotos") }
                 }
+                .font(.caption).foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
             if group.kind == .bracket {
@@ -102,14 +116,14 @@ private struct GroupRow: View {
     }
 
     private var cover: String { group.photoIDs.first { model.decision($0).verdict == .keep } ?? group.photoIDs[0] }
+    private var date: Date? { model.photos[group.photoIDs[0]]?.capturedAt }
     private var title: String {
-        guard let photo = model.photos[group.photoIDs[0]] else { return "" }
-        guard let date = photo.capturedAt else { return photo.baseName }
-        return model.spansSeveralDays ? date.formatted(.dateTime.day().month().year(.twoDigits).hour().minute()) : date.formatted(date: .omitted, time: .shortened)
+        guard let date else { return model.photos[group.photoIDs[0]]?.baseName ?? "" }
+        return model.spansSeveralDays ? date.formatted(date: .abbreviated, time: .omitted) : date.formatted(date: .omitted, time: .shortened)
     }
 }
 
-private struct JobStatus: View {
+struct JobStatus: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {

@@ -10,7 +10,7 @@ struct FramIQApp: App {
             RootView()
                 .environment(model)
                 .frame(minWidth: 900, minHeight: 560)
-                .onOpenURL { model.openProject($0) }
+                .onOpenURL { model.openAny($0) }
                 // Releases the project, so another Mac can open it.
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in model.close() }
         }

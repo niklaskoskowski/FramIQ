@@ -3,4 +3,6 @@
 public enum AppInfo {
     public static let name = "FramIQ"
     public static let projectExtension = "framiq"
+    /// Portable project file (JSON).
+    public static let fileExtension = "iq"
 }

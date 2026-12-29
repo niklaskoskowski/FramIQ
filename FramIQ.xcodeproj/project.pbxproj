@@ -19,6 +19,8 @@
 		75D746565C3EB817B7A767F9 /* CullView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B38E2D3F20BB02B84482568E /* CullView.swift */; };
 		78E8367395746F26CADC0DDE /* ProjectView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D84A3311DAD5CFFF880F9D8 /* ProjectView.swift */; };
 		9C68A359A911383C701F79B2 /* ImageCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = 76EC8E5E8629D8DBD8C5FD86 /* ImageCache.swift */; };
+		C6B1B44CCDBE21E9BFB93A55 /* GalleryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D821809014AEC428697EEA4C /* GalleryView.swift */; };
+		D566801BD779813474274B24 /* PeopleView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 526501FAACC643E01FF1F7A6 /* PeopleView.swift */; };
 		DF17800A0827BBC133F44768 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = AE7E5D41850666DAE255D3EF /* Assets.xcassets */; };
 		E0CC2A9A69863CC3DFB9AC3C /* ExportView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 06CAC9E092940B570B6CC1D3 /* ExportView.swift */; };
 		E22D88D760E723EE9733318F /* EditView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4273A2B1BDE47D0DFB4EB60 /* EditView.swift */; };
@@ -32,6 +34,7 @@
 		339A45D4BF199462968243B9 /* FramIQApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FramIQApp.swift; sourceTree = "<group>"; };
 		3D84A3311DAD5CFFF880F9D8 /* ProjectView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectView.swift; sourceTree = "<group>"; };
 		3EFE6AACDC2436A4E68702FD /* AppCommands.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppCommands.swift; sourceTree = "<group>"; };
+		526501FAACC643E01FF1F7A6 /* PeopleView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PeopleView.swift; sourceTree = "<group>"; };
 		71691FD4D92FD1899D75AAE6 /* Titles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Titles.swift; sourceTree = "<group>"; };
 		76EC8E5E8629D8DBD8C5FD86 /* ImageCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImageCache.swift; sourceTree = "<group>"; };
 		81CE5C98C1F8C984D3BC9C2D /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
@@ -40,6 +43,7 @@
 		B2110AABAB51F579E81FB57B /* AppModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModel.swift; sourceTree = "<group>"; };
 		B38E2D3F20BB02B84482568E /* CullView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CullView.swift; sourceTree = "<group>"; };
 		C4273A2B1BDE47D0DFB4EB60 /* EditView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditView.swift; sourceTree = "<group>"; };
+		D821809014AEC428697EEA4C /* GalleryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalleryView.swift; sourceTree = "<group>"; };
 		E89F7534B4DE65CE4B5722DE /* Sheets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sheets.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -84,8 +88,10 @@
 				C4273A2B1BDE47D0DFB4EB60 /* EditView.swift */,
 				06CAC9E092940B570B6CC1D3 /* ExportView.swift */,
 				339A45D4BF199462968243B9 /* FramIQApp.swift */,
+				D821809014AEC428697EEA4C /* GalleryView.swift */,
 				76EC8E5E8629D8DBD8C5FD86 /* ImageCache.swift */,
 				81CE5C98C1F8C984D3BC9C2D /* Info.plist */,
+				526501FAACC643E01FF1F7A6 /* PeopleView.swift */,
 				0C2CC1E26B7684E99B4C457D /* PhotoCanvas.swift */,
 				3D84A3311DAD5CFFF880F9D8 /* ProjectView.swift */,
 				E89F7534B4DE65CE4B5722DE /* Sheets.swift */,
@@ -185,7 +191,9 @@
 				E22D88D760E723EE9733318F /* EditView.swift in Sources */,
 				E0CC2A9A69863CC3DFB9AC3C /* ExportView.swift in Sources */,
 				70632EDD3E53E5D3D8C97F81 /* FramIQApp.swift in Sources */,
+				C6B1B44CCDBE21E9BFB93A55 /* GalleryView.swift in Sources */,
 				9C68A359A911383C701F79B2 /* ImageCache.swift in Sources */,
+				D566801BD779813474274B24 /* PeopleView.swift in Sources */,
 				6F5A0B07EC692AD99051260B /* PhotoCanvas.swift in Sources */,
 				78E8367395746F26CADC0DDE /* ProjectView.swift in Sources */,
 				4AB24564C85F16AA074642CB /* Sheets.swift in Sources */,

@@ -9,6 +9,8 @@ public final class ProjectStore: Sendable {
 
     public var previewsURL: URL { url.appending(path: "previews", directoryHint: .isDirectory) }
     public var lutsURL: URL { url.appending(path: "luts", directoryHint: .isDirectory) }
+    public var masksURL: URL { url.appending(path: "masks", directoryHint: .isDirectory) }
+    private var backupsURL: URL { url.appending(path: "backups", directoryHint: .isDirectory) }
     private var lockURL: URL { url.appending(path: "project.lock") }
 
     public static func create(at url: URL) throws -> ProjectStore {
@@ -22,6 +24,15 @@ public final class ProjectStore: Sendable {
         return try ProjectStore(url: url, force: force)
     }
 
+    /// Reads which project a folder contains, without opening or changing it.
+    public static func projectID(at url: URL) -> String? {
+        let file = url.appending(path: "project.sqlite")
+        guard FileManager.default.fileExists(atPath: file.path) else { return nil }
+        var configuration = Configuration()
+        configuration.readonly = true
+        return try? DatabaseQueue(path: file.path, configuration: configuration).read { db in try String.fetchOne(db, sql: "SELECT id FROM project") }
+    }
+
     private init(url: URL, force: Bool) throws {
         self.url = url
         try ProjectLock.acquire(at: url.appending(path: "project.lock"), force: force)
@@ -29,11 +40,12 @@ public final class ProjectStore: Sendable {
             let file = url.appending(path: "project.sqlite")
             let isNew = !FileManager.default.fileExists(atPath: file.path)
             db = try DatabaseQueue(path: file.path)
-            for folder in ["previews", "luts", "backups"] {
+            for folder in ["previews", "luts", "masks", "backups"] {
                 try FileManager.default.createDirectory(at: url.appending(path: folder), withIntermediateDirectories: true)
             }
             if !isNew { try Self.backUp(db, to: url.appending(path: "backups")) }
             try Self.migrator.migrate(db)
+            try db.write { db in if try ProjectInfo.fetchCount(db) == 0 { try ProjectInfo().insert(db) } }
         } catch {
             ProjectLock.release(at: url.appending(path: "project.lock"))
             throw error
@@ -133,6 +145,35 @@ public final class ProjectStore: Sendable {
                 t.column("edits", .jsonText).notNull()
             }
         }
+        migrator.registerMigration("2") { db in
+            try db.create(table: "project") { t in
+                t.primaryKey("id", .text)
+                t.column("createdAt", .datetime).notNull()
+                for name in ["client", "location", "notes"] { t.column(name, .text).notNull() }
+                t.column("recognizesPeople", .boolean).notNull()
+                t.column("filePath", .text)
+            }
+            try db.create(table: "people") { t in
+                t.primaryKey("id", .text)
+                t.column("name", .text)
+                t.column("isHidden", .boolean).notNull()
+            }
+            try db.alter(table: "faces") { t in t.add(column: "personID", .text).references("people", onDelete: .setNull) }
+            try db.create(table: "faceprints") { t in
+                t.primaryKey("faceID", .text).references("faces", onDelete: .cascade)
+                t.column("vector", .blob).notNull()
+            }
+            try db.create(table: "contents") { t in
+                t.primaryKey("photoID", .text).references("photos", onDelete: .cascade)
+                t.column("modelVersion", .text).notNull()
+                t.column("labels", .jsonText).notNull()
+                t.column("text", .text).notNull()
+            }
+            try db.alter(table: "history") { t in
+                t.add(column: "people", .jsonText).notNull().defaults(to: "[]")
+                t.add(column: "tags", .jsonText).notNull().defaults(to: "[]")
+            }
+        }
         return migrator
     }
 
@@ -149,6 +190,9 @@ public final class ProjectStore: Sendable {
         public var groups: [PhotoGroup] = []
         public var luts: [LUTRecord] = []
         public var failures: [JobRecord] = []
+        public var info = ProjectInfo()
+        public var people: [String: Person] = [:]
+        public var contents: [String: PhotoContent] = [:]
         public var undoLabel: String?
         public var redoLabel: String?
         public init() {}
@@ -166,6 +210,9 @@ public final class ProjectStore: Sendable {
             s.groups = try PhotoGroup.order(Column.rowID).fetchAll(db)
             s.luts = try LUTRecord.order(Column("name")).fetchAll(db)
             s.failures = try JobRecord.filter(Column("state") == JobState.failed.rawValue).fetchAll(db)
+            s.info = try ProjectInfo.fetchOne(db) ?? s.info
+            s.people = Dictionary(uniqueKeysWithValues: try Person.fetchAll(db).map { ($0.id, $0) })
+            s.contents = Dictionary(uniqueKeysWithValues: try PhotoContent.fetchAll(db).map { ($0.photoID, $0) })
             s.undoLabel = try Self.undoable.fetchOne(db)?.label
             s.redoLabel = try Self.redoable.fetchOne(db)?.label
             return s
@@ -238,8 +285,17 @@ public final class ProjectStore: Sendable {
     public func save(scores: Scores, faces: [Face], embedding: Embedding?) throws {
         try db.write { db in
             try scores.save(db)
+            // A face found again keeps its person, so names survive a new analysis.
+            var known = try Face.filter(Column("photoID") == scores.photoID).fetchAll(db)
             _ = try Face.filter(Column("photoID") == scores.photoID).deleteAll(db)
-            for face in faces { try face.insert(db) }
+            for var face in faces {
+                let overlap = known.map { $0.rect.intersectionOverUnion(face.rect) }
+                if let best = overlap.indices.max(by: { overlap[$0] < overlap[$1] }), overlap[best] > 0.5 {
+                    let old = known.remove(at: best)
+                    (face.id, face.personID) = (old.id, old.personID)
+                }
+                try face.insert(db)
+            }
             try embedding?.save(db)
             try JobRecord(photoID: scores.photoID, kind: .analysis, state: .done).save(db)
         }
@@ -256,6 +312,89 @@ public final class ProjectStore: Sendable {
             _ = try JobRecord.filter(outdated.contains(Column("photoID")) && Column("kind") == JobKind.analysis.rawValue).deleteAll(db)
         }
     }
+
+    // MARK: Contents
+
+    public func save(_ content: PhotoContent) throws {
+        try db.write { db in
+            try content.save(db)
+            try JobRecord(photoID: content.photoID, kind: .content, state: .done).save(db)
+        }
+    }
+
+    public func discardContents(notMatching version: String) throws {
+        try db.write { db in
+            let outdated = try String.fetchAll(db, PhotoContent.filter(Column("modelVersion") != version).select(Column("photoID")))
+            _ = try JobRecord.filter(outdated.contains(Column("photoID")) && Column("kind") == JobKind.content.rawValue).deleteAll(db)
+        }
+    }
+
+    // MARK: Project details
+
+    public func update(_ info: ProjectInfo) throws { try db.write { db in try info.update(db) } }
+
+    /// Fills an empty project from a portable project file.
+    public func restore(info: ProjectInfo, sources: [Source], photos: [Photo], decisions: [Decision], edits: [Edit], luts: [LUTRecord]) throws {
+        try db.write { db in
+            _ = try ProjectInfo.deleteAll(db)
+            try info.insert(db)
+            for source in sources { try source.insert(db) }
+            for photo in photos { try photo.insert(db) }
+            for decision in decisions { try decision.insert(db) }
+            for edit in edits { try edit.insert(db) }
+            for lut in luts { try lut.insert(db) }
+        }
+    }
+
+    // MARK: People
+
+    public func faceprints() throws -> [String: [Float]] {
+        try db.read { db in Dictionary(uniqueKeysWithValues: try Faceprint.fetchAll(db).map { ($0.faceID, $0.values) }) }
+    }
+
+    /// Skips faces that disappeared in the meantime.
+    public func save(_ prints: [Faceprint]) throws {
+        try db.write { db in for print in prints where try Face.exists(db, key: print.faceID) { try print.save(db) } }
+    }
+
+    /// Sorting by the app itself. Not undoable, unlike corrections by the user.
+    public func assign(_ tags: [PersonTag], newPeople: [Person]) throws {
+        try db.write { db in
+            for person in newPeople { try person.insert(db) }
+            for tag in tags { try Self.save(tag, db) }
+        }
+    }
+
+    private static func save(_ tag: PersonTag, _ db: Database) throws {
+        _ = try Face.filter(Column("id") == tag.faceID).updateAll(db, Column("personID").set(to: tag.personID))
+    }
+
+    /// Deletes names and face data for good, also from the backups.
+    public func deletePeople() throws {
+        try Self.deletePeople(in: db)
+        for file in try FileManager.default.contentsOfDirectory(at: backupsURL, includingPropertiesForKeys: nil) where file.pathExtension == "sqlite" {
+            try Self.deletePeople(in: DatabaseQueue(path: file.path))
+        }
+    }
+
+    private static func deletePeople(in db: DatabaseQueue) throws {
+        let hasPeople = try db.write { db in
+            guard try db.tableExists("faceprints") else { return false }
+            try db.execute(sql: """
+                UPDATE faces SET personID = NULL;
+                DELETE FROM faceprints;
+                DELETE FROM people;
+                UPDATE history SET people = '[]', tags = '[]';
+                DELETE FROM history WHERE decisions = '[]' AND edits = '[]';
+                UPDATE project SET recognizesPeople = 0;
+                """)
+            return true
+        }
+        // Without this the deleted data would stay readable in the file.
+        if hasPeople { try db.vacuum() }
+    }
+
+    // MARK: Groups and photos
 
     public func replaceGroups(_ groups: [PhotoGroup]) throws {
         try db.write { db in
@@ -281,7 +420,7 @@ public final class ProjectStore: Sendable {
 
     // MARK: Undoable actions
 
-    public func apply(_ label: String, decisions: [Decision] = [], edits: [Edit] = []) throws {
+    public func apply(_ label: String, decisions: [Decision] = [], edits: [Edit] = [], people: [Person] = [], tags: [PersonTag] = []) throws {
         try db.write { db in
             var record = HistoryRecord(label: label)
             for new in decisions {
@@ -292,7 +431,16 @@ public final class ProjectStore: Sendable {
                 let old = try Edit.fetchOne(db, key: new.photoID) ?? Edit(photoID: new.photoID)
                 if old != new { record.edits.append(.init(before: old, after: new)); try new.save(db) }
             }
-            guard !record.decisions.isEmpty || !record.edits.isEmpty else { return }
+            for new in people {
+                guard let old = try Person.fetchOne(db, key: new.id) else { try new.insert(db); continue }
+                if old != new { record.people.append(.init(before: old, after: new)); try new.update(db) }
+            }
+            for new in tags {
+                guard let face = try Face.fetchOne(db, key: new.faceID), face.personID != new.personID else { continue }
+                record.tags.append(.init(before: PersonTag(faceID: face.id, personID: face.personID), after: new))
+                try Self.save(new, db)
+            }
+            guard !(record.decisions.isEmpty && record.edits.isEmpty && record.people.isEmpty && record.tags.isEmpty) else { return }
             _ = try HistoryRecord.filter(Column("undone") == true).deleteAll(db)
             try record.insert(db)
         }
@@ -311,6 +459,8 @@ public final class ProjectStore: Sendable {
             guard var record = try Self.undoable.fetchOne(db) else { return [] }
             for change in record.decisions { try change.before.save(db) }
             for change in record.edits { try change.before.save(db) }
+            for change in record.people { try change.before.save(db) }
+            for change in record.tags { try Self.save(change.before, db) }
             record.undone = true
             try record.update(db)
             return record.decisions.map(\.before.photoID) + record.edits.map(\.before.photoID)
@@ -322,6 +472,8 @@ public final class ProjectStore: Sendable {
             guard var record = try Self.redoable.fetchOne(db) else { return [] }
             for change in record.decisions { try change.after.save(db) }
             for change in record.edits { try change.after.save(db) }
+            for change in record.people { try change.after.save(db) }
+            for change in record.tags { try Self.save(change.after, db) }
             record.undone = false
             try record.update(db)
             return record.decisions.map(\.after.photoID) + record.edits.map(\.after.photoID)

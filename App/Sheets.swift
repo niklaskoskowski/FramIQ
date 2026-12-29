@@ -97,3 +97,56 @@ struct CopyCardSheet: View {
         }
     }
 }
+
+struct ProjectDetailsSheet: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @State private var info = ProjectInfo()
+    @State private var sources: [ProjectEngine.SourceStatus] = []
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Form {
+                Section {
+                    TextField("Kunde", text: $info.client)
+                    TextField("Ort", text: $info.location)
+                    TextField("Notizen", text: $info.notes, axis: .vertical).lineLimit(3...8)
+                }
+                Section("Fotoordner") {
+                    ForEach(sources) { status in
+                        LabeledContent {
+                            Button("Verbinden …") { if model.relink(status.source) { dismiss() } }
+                        } label: {
+                            Text(status.source.url.lastPathComponent).lineLimit(1).truncationMode(.middle).help(status.source.path)
+                            if status.found < status.total {
+                                Label("\(status.total - status.found) von \(status.total) Fotos fehlen", systemImage: "exclamationmark.triangle")
+                            } else {
+                                Text("\(status.total) Fotos")
+                            }
+                        }
+                    }
+                }
+                Section {
+                    LabeledContent("Projektdatei") {
+                        Text(info.filePath.map { ($0 as NSString).lastPathComponent } ?? "Nicht gesichert").lineLimit(1).truncationMode(.middle)
+                            .help(info.filePath ?? "Mit der Projektdatei lässt sich das Projekt an einem anderen Ort wiederherstellen.")
+                        Button("Sichern unter …") {
+                            model.save(info)
+                            model.saveProjectFile(asNew: true)
+                            info = model.data.info
+                        }
+                    }
+                }
+            }
+            .formStyle(.grouped)
+            HStack {
+                Spacer()
+                Button("Abbrechen", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Details speichern") { model.save(info); dismiss() }.keyboardShortcut(.defaultAction)
+            }
+            .padding(20)
+        }
+        .frame(width: 520)
+        .onAppear { info = model.data.info; sources = model.sourceStatus() }
+    }
+}
