@@ -13,12 +13,17 @@ public enum Retoucher {
         var result = image
         for spot in a.spots { result = healed(result, spot) }
         guard a.needsFaces, let map else { return result.cropped(to: image.extent) }
+        if a.retouch.clothes > 0, let clothes = map.clothes, let size = map.parts.map(\.height).max() {
+            let e = image.extent
+            result = ironed(result, clothes: clothes, faceHeight: size * e.height, amount: min(a.retouch.clothes / 100, 1))
+        }
         for part in map.parts {
             let strength = (strengths[part.faceID] ?? 100) / 100
             guard strength > 0 else { continue }
             let area = pixels(part.area, in: image.extent)
             func amount(_ value: Double) -> Double { min(value / 100 * strength, 1) }
             if !a.retouch.isNeutral { result = refined(result, a.retouch, part, strength: strength, area: area, faceHeight: part.height * image.extent.height) }
+            if a.retouch.glassesGlare + a.retouch.flyawayHair + a.retouch.jawLine > 0 { result = finished(result, a.retouch, part, strength: strength, area: area, faceHeight: part.height * image.extent.height) }
             if a.skinSmoothing > 0 {
                 result = blend(smoothed(result, area: area, faceHeight: part.height * image.extent.height), over: result, mask: part.skin, amount(a.skinSmoothing), area)
             }
@@ -61,6 +66,44 @@ public enum Retoucher {
         let result = Kernels.apply(Kernels.refined, [pixels, fine, near, far, average(face), average(weighted(CIVector(x: 0, y: -1))), skin, zone, line, first, second, third], like: pixels)
         // Whole pixels only, otherwise a half transparent line shows at the border.
         return result.applyingFilter("CISRGBToneCurveToLinear").cropped(to: area.insetBy(dx: 1, dy: 1).integral.intersection(area.insetBy(dx: 0.5, dy: 0.5))).composited(over: image)
+    }
+
+    /// Glare on glasses, single hairs next to the head and the shadow below the jaw.
+    static func finished(_ image: CIImage, _ r: Retouch, _ part: FaceMap.Part, strength: Double, area: CGRect, faceHeight: Double) -> CIImage {
+        guard let extras = part.extras else { return image }
+        let source = image.cropped(to: area).applyingFilter("CILinearToSRGBToneCurve").clampedToExtent(), pixels = source.cropped(to: area)
+        func fitted(_ mask: CGImage) -> CIImage {
+            CIImage(cgImage: mask, options: [.colorSpace: NSNull()])
+                .transformed(by: CGAffineTransform(scaleX: area.width / CGFloat(mask.width), y: area.height / CGFloat(mask.height)))
+                .transformed(by: CGAffineTransform(translationX: area.minX, y: area.minY)).cropped(to: area)
+        }
+        func blurred(_ image: CIImage, _ share: Double) -> CIImage { image.applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: max(0.6, faceHeight * share)]).cropped(to: area) }
+        let extra = fitted(extras), skin = fitted(part.skin)
+        // Only the background counts, so the color of the hair does not bleed into it.
+        // What stands out from it is probably a hair and must not count either.
+        let everything = Kernels.apply(Kernels.background, [pixels, extra], like: pixels)
+        let background = Kernels.apply(Kernels.plain, [everything, blurred(everything, 0.03)], like: pixels)
+        let face = Kernels.apply(Kernels.weighted, [pixels, skin, CIImage(color: .black).cropped(to: area), CIVector(x: 0, y: 0)], like: pixels)
+            .applyingFilter("CIAreaAverage", parameters: [kCIInputExtentKey: CIVector(cgRect: area)]).clampedToExtent().cropped(to: area)
+        func amount(_ value: Double) -> Double { min(value / 100 * strength, 1) }
+        let dark = Kernels.apply(Kernels.darkest, [pixels], like: pixels).clampedToExtent()
+        let result = Kernels.apply(Kernels.finished, [pixels, blurred(source, 0.004), blurred(background, 0.012), blurred(background, 0.03), blurred(background, 0.08), blurred(dark, 0.014), blurred(dark, 0.04),
+                                                      face, extra, CIVector(x: amount(r.glassesGlare), y: amount(r.flyawayHair), z: amount(r.jawLine))], like: pixels)
+        return result.applyingFilter("CISRGBToneCurveToLinear").cropped(to: area.insetBy(dx: 1, dy: 1).integral.intersection(area.insetBy(dx: 0.5, dy: 0.5))).composited(over: image)
+    }
+
+    /// Softens light and shadow of creases. The weave, seams and prints are finer or stronger and stay.
+    static func ironed(_ image: CIImage, clothes: CGImage, faceHeight: Double, amount: Double) -> CIImage {
+        let e = image.extent, source = image.applyingFilter("CILinearToSRGBToneCurve")
+        let mask = CIImage(cgImage: clothes, options: [.colorSpace: NSNull()])
+            .transformed(by: CGAffineTransform(scaleX: e.width / CGFloat(clothes.width), y: e.height / CGFloat(clothes.height))).transformed(by: CGAffineTransform(translationX: e.minX, y: e.minY)).cropped(to: e)
+        // Only cloth is averaged, so neither skin nor background bleeds into it.
+        let cloth = Kernels.apply(Kernels.background, [source, mask], like: image)
+        func blurred(_ radius: Double) -> CIImage { cloth.applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: radius]).cropped(to: e) }
+        // Prints are left out of the average, otherwise the cloth around them would glow.
+        let first = blurred(max(3, faceHeight * 0.14))
+        let plain = Kernels.apply(Kernels.plain, [cloth, first], like: image).applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: max(3, faceHeight * 0.14)]).cropped(to: e)
+        return Kernels.apply(Kernels.creases, [source, blurred(max(0.8, faceHeight * 0.014)), plain, mask, amount], like: image).applyingFilter("CISRGBToneCurveToLinear").cropped(to: e)
     }
 
     private static func pixels(_ rect: UnitRect, in extent: CGRect) -> CGRect {
@@ -132,6 +175,7 @@ public enum Retoucher {
 /// Exact arithmetic on opaque pictures. The built-in blend filters also add up opacity and clamp values.
 private enum Kernels {
     static let even = named("evened"), swap = named("swapped"), weighted = named("weighted"), refined = named("refined")
+    static let background = named("background"), darkest = named("darkest"), finished = named("finished"), creases = named("creases"), plain = named("plain")
 
     static func apply(_ kernel: CIColorKernel?, _ arguments: [Any], like image: CIImage) -> CIImage {
         kernel?.apply(extent: image.extent, arguments: arguments) ?? image
@@ -187,6 +231,46 @@ private enum Kernels {
                 float3 N = neck.rgb / neck.a;
                 c += clamp(T - N, -0.15, 0.15) * zones.b * d.x * 0.7 * clamp(light(c) / max(light(N), 0.05), 0.3, 1.2);
             }
+            return float4(c, 1);
+        }
+        [[stitchable]] float4 plain(coreimage::sample_t cloth, coreimage::sample_t average) {
+            if (cloth.a < 0.02 || average.a < 0.02) return float4(0);
+            float difference = length(cloth.rgb / cloth.a - average.rgb / average.a);
+            return cloth * (1.0 - smoothstep(0.1, 0.2, difference));
+        }
+        // Creases are light and shadow only, so the color of the cloth stays. Stronger contrast is a seam, a print or an edge.
+        [[stitchable]] float4 creases(coreimage::sample_t image, coreimage::sample_t soft, coreimage::sample_t average, coreimage::sample_t mask, float amount) {
+            if (soft.a < 0.02 || average.a < 0.02) return image;
+            float s = max(light(soft.rgb / soft.a), 0.01), a = max(light(average.rgb / average.a), 0.01), difference = a - s;
+            float strength = 0.0081 / (difference * difference + 0.0081);
+            float gain = clamp((s + difference * strength * 0.9) / s, 0.4, 2.5);
+            return float4(mix(image.rgb, image.rgb * gain, mask.g * amount), 1);
+        }
+        // Pixels next to the head with their weight as opacity.
+        [[stitchable]] float4 background(coreimage::sample_t image, coreimage::sample_t extras) { return float4(image.rgb * extras.g, extras.g); }
+        [[stitchable]] float4 darkest(coreimage::sample_t image) { return float4(float3(min(min(image.r, image.g), image.b)), 1); }
+        // amounts: glare on glasses, single hairs, shadow below the jaw.
+        [[stitchable]] float4 finished(coreimage::sample_t image, coreimage::sample_t soft, coreimage::sample_t close, coreimage::sample_t near, coreimage::sample_t far, coreimage::sample_t dark, coreimage::sample_t wide,
+                                       coreimage::sample_t face, coreimage::sample_t extras, float3 amounts) {
+            float3 c = image.rgb;
+            // The pupil is dark even behind glare, so its wider surroundings count as well.
+            // Glare lies over the eye like a bright veil: even the darkest color becomes light. Taking it away brings back contrast.
+            if (amounts.x > 0 && face.a > 0.001) {
+                float3 skin = face.rgb / face.a;
+                float base = min(min(skin.r, skin.g), skin.b), veil = clamp((max(dark.r, wide.r) - base) / max(1.0 - base, 0.2), 0.0, 0.75) * extras.r * amounts.x;
+                c = (c - veil * float3(0.96, 1.0, 0.98)) / (1.0 - veil);
+                c = max(c, float3(0));
+            }
+            // A thin line on calm background is a hair. Where the background itself changes, nothing happens.
+            if (amounts.y > 0 && close.a > 0.01 && near.a > 0.01 && far.a > 0.01) {
+                float3 N = near.rgb / near.a, F = far.rgb / far.a, C = close.rgb / close.a;
+                // Next to the edge of something larger even the closest average differs.
+                float calm = (1.0 - smoothstep(0.05, 0.13, length(N - F))) * (1.0 - smoothstep(0.035, 0.085, length(C - N)));
+                float line = smoothstep(0.008, 0.03, length(soft.rgb - N));
+                c = mix(c, N + clamp(image.rgb - soft.rgb, -0.02, 0.02), line * calm * extras.g * amounts.y);
+            }
+            // Overexposed skin has no shadow to deepen, it would only turn gray.
+            c *= 1.0 - 0.28 * extras.b * amounts.z * (1.0 - smoothstep(0.7, 0.9, light(soft.rgb)));
             return float4(c, 1);
         }
         // Keeps the detail of a picture and replaces what lies below it.

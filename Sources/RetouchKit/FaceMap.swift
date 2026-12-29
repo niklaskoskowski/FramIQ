@@ -20,9 +20,13 @@ public struct FaceMap: Sendable {
         public var zones: CGImage?
         /// Where wrinkles appear: forehead, corners of the eyes, between the brows.
         public var lines: CGImage?
+        /// Lenses of glasses, background close to the hair, and below the jaw.
+        public var extras: CGImage?
     }
     public var parts: [Part]
-    public init(parts: [Part]) { self.parts = parts }
+    /// Clothes of everyone in the photo, white where they are. Covers the whole photo.
+    public var clothes: CGImage?
+    public init(parts: [Part], clothes: CGImage? = nil) { self.parts = parts; self.clothes = clothes }
 
     /// Smaller faces show no pores and no blemishes, so there is nothing to retouch.
     static let minimumFaceHeight = 70.0
@@ -36,21 +40,49 @@ public struct FaceMap: Sendable {
         segmentation.qualityLevel = .accurate
         let people = (try? await segmentation.perform(on: image)).flatMap { try? $0.cgImage }.flatMap { GrayGrid($0) }
 
-        return FaceMap(parts: usable.compactMap { face in
+        let parts = usable.compactMap { face -> Part? in
             let match = found.max { face.rect.intersectionOverUnion($0.rect) < face.rect.intersectionOverUnion($1.rect) }
             guard let match, face.rect.intersectionOverUnion(match.rect) > 0.4, let landmarks = match.landmarks else { return nil }
             func points(_ region: FaceObservation.Landmarks2D.Region) -> [CGPoint] { region.pointsInImageCoordinates(size, origin: .upperLeft) }
             return part(face, pixels: pixels, people: people, outlines: Outlines(
                 eyes: [points(landmarks.leftEye), points(landmarks.rightEye)], brows: [points(landmarks.leftEyebrow), points(landmarks.rightEyebrow)],
                 lips: points(landmarks.outerLips), mouth: points(landmarks.innerLips), jaw: points(landmarks.faceContour)))
-        })
+        }
+        return FaceMap(parts: parts, clothes: people.flatMap { clothes(usable, pixels: pixels, people: $0) })
+    }
+
+    /// Whatever belongs to a person and is neither skin nor head.
+    static func clothes(_ faces: [Face], pixels: PixelGrid, people: GrayGrid) -> CGImage? {
+        let scale = min(1, 1024 / Double(max(pixels.width, pixels.height))), width = max(1, Int(Double(pixels.width) * scale)), height = max(1, Int(Double(pixels.height) * scale))
+        let w = Double(pixels.width), h = Double(pixels.height)
+        let skins = faces.map { face in
+            let r = face.rect
+            return (r, SkinTone(pixels.colors(x: (r.x + r.width * 0.2) * w, y: (r.y + r.height * 0.5) * h, width: r.width * 0.6 * w, height: r.height * 0.22 * h)))
+        }
+        var mask = [Float](repeating: 0, count: width * height)
+        for i in mask.indices {
+            let x = (Double(i % width) + 0.5) / Double(width), y = (Double(i / width) + 0.5) / Double(height), person = people.value(x: x, y: y)
+            guard person > 0.5 else { continue }
+            let color = pixels.color(Int(x * w), Int(y * h))
+            // Hair and beard lie around the face, hands and arms have the color of the skin.
+            let isHead = skins.contains { r, _ in
+                let dx = (x - r.midX) / (r.width * 0.85), dy = (y - r.midY + r.height * 0.12) / (r.height * 0.82)
+                return dx * dx + dy * dy < 1
+            }
+            // Only below a face that belongs to it: other people in the background stay as they are.
+            let isBelow = skins.contains { r, _ in y > r.midY && abs(x - r.midX) < r.width * 2.6 && y < r.midY + r.height * 7 }
+            guard !isHead, isBelow else { continue }
+            let skin = skins.compactMap { $0.1?.match(color) }.max() ?? 0
+            mask[i] = Float((1 - skin) * smoothstep(0.5, 0.9, person))
+        }
+        return image(blurred(mask, width, height, radius: 2), width, height)
     }
 
     struct Outlines { var eyes: [[CGPoint]]; var brows: [[CGPoint]]; var lips: [CGPoint]; var mouth: [CGPoint]; var jaw: [CGPoint] = [] }
 
     static func part(_ face: Face, pixels: PixelGrid, people: GrayGrid?, outlines: Outlines) -> Part? {
         let w = Double(pixels.width), h = Double(pixels.height), rect = face.rect
-        let left = max(0, Int((rect.x - rect.width * 0.3) * w)), right = min(pixels.width, Int((rect.x + rect.width * 1.3) * w))
+        let left = max(0, Int((rect.x - rect.width * 0.7) * w)), right = min(pixels.width, Int((rect.x + rect.width * 1.7) * w))
         let top = max(0, Int((rect.y - rect.height * 0.45) * h)), bottom = min(pixels.height, Int((rect.y + rect.height * 1.5) * h))
         guard right - left > 8, bottom - top > 8 else { return nil }
         let width = right - left, height = bottom - top, faceHeight = rect.height * h
@@ -115,8 +147,25 @@ public struct FaceMap: Sendable {
         whites = blurred(whites, width, height, radius: max(1, Int(faceHeight * 0.003)))
         let zoneImage = image(masked(zones.underEyes, feather: 0.03, by: skin), whites, neck, width, height)
         let lineImage = image(masked(zones.forehead, feather: 0.03, by: skin), masked(zones.eyeCorners, feather: 0.03, by: skin), masked(zones.frown, feather: 0.025, by: skin), width, height)
+        // Glasses are larger than the eyes, and their lower edge lies further away than the upper one.
+        let lenses = outlines.eyes.compactMap { eye -> [CGPoint]? in
+            guard let minX = eye.map(\.x).min(), let maxX = eye.map(\.x).max(), let minY = eye.map(\.y).min(), let maxY = eye.map(\.y).max() else { return nil }
+            let center = CGPoint(x: (minX + maxX) / 2, y: (minY + maxY) / 2 + faceHeight * 0.03)
+            return (0..<24).map { let a = Double($0) / 24 * 2 * .pi; return CGPoint(x: center.x + cos(a) * faceHeight * 0.18, y: center.y + sin(a) * faceHeight * 0.14) }
+        }
+        let lens = drawn(lenses, growing: 0, feather: 0.015) ?? [Float](repeating: 0, count: width * height)
+        var hair = [Float](repeating: 0, count: width * height)
+        if let people {
+            for i in hair.indices {
+                let x = Double(left + i % width) / w, y = Double(top + i / width) / h
+                let dx = (x - rect.midX) / (rect.width * 1.2), dy = (y - rect.midY + rect.height * 0.05) / (rect.height * 0.98)
+                let near = 1 - smoothstep(0.75, 1, (dx * dx + dy * dy).squareRoot()), above = 1 - smoothstep(0.1, 0.4, (y - rect.midY) / rect.height)
+                hair[i] = Float(near * above * (1 - smoothstep(0.25, 0.7, people.value(x: x, y: y))))
+            }
+        }
+        let extras = image(lens, blurred(hair, width, height, radius: 1), masked(zones.belowJaw, feather: 0.03, by: skin), width, height)
         return Part(faceID: face.id, height: rect.height, area: UnitRect(x: Double(left) / w, y: Double(top) / h, width: Double(width) / w, height: Double(height) / h),
-                    skin: skinImage, eyes: eyeImage, teeth: teeth, zones: zoneImage, lines: lineImage)
+                    skin: skinImage, eyes: eyeImage, teeth: teeth, zones: zoneImage, lines: lineImage, extras: extras)
     }
 
     // MARK: Drawing

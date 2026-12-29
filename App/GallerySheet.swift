@@ -68,6 +68,10 @@ struct GallerySheet: View {
                     }
                     .help("„Nach Personen“ zeigt dem Kunden die Namen, die du vergeben hast. Gesichtsdaten bleiben auf diesem Mac.")
                     if settings.albums.count > 6 { DisclosureGroup("\(settings.albums.count) Alben") { albumRows } } else { albumRows }
+                    if grouping != .people, !model.albums(.people, of: ids).isEmpty {
+                        Toggle("Nach Personen filtern", isOn: Binding { !settings.people.isEmpty } set: { settings.people = $0 ? model.albums(.people, of: ids) : [] })
+                            .help("Kunden können sich die Fotos einer Person zeigen lassen. Sie sehen die Namen, die du vergeben hast. Gesichtsdaten bleiben auf diesem Mac.")
+                    }
                 }
                 Section("Aussehen") {
                     Toggle("Titelbild", isOn: Binding { settings.coverID != nil } set: { settings.coverID = $0 ? model.bestCover(of: ids) : nil })
@@ -172,6 +176,8 @@ struct GallerySheet: View {
     private func finish(_ ids: [String]) {
         let name = title.trimmingCharacters(in: .whitespaces).isEmpty ? defaultTitle : title.trimmingCharacters(in: .whitespaces)
         settings.albums = settings.albums.map { .init(title: $0.title.trimmingCharacters(in: .whitespaces).isEmpty ? "Album" : $0.title, photoIDs: $0.photoIDs) }
+        // Albums by person already do the same. Names may have changed since the last time.
+        settings.people = grouping == .people || settings.people.isEmpty ? [] : model.albums(.people, of: ids)
         if var share = existing {
             share.title = name
             share.settings = settings
@@ -180,7 +186,7 @@ struct GallerySheet: View {
             return dismiss()
         }
         var next = settings
-        (next.albums, next.coverID, next.guestPIN, next.downloadPIN, next.downloadLimit) = ([], nil, nil, nil, nil)
+        (next.albums, next.people, next.coverID, next.guestPIN, next.downloadPIN, next.downloadLimit) = ([], [], nil, nil, nil, nil)
         design = (try? JSONEncoder().encode(next)) ?? Data()
         place = switch target { case .folder: "folder"; case .link: "link"; case .site(let id): id }
         switch target {

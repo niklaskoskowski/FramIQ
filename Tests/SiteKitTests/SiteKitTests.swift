@@ -141,7 +141,7 @@ final class Visitor: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
 
     @Test func clientsChooseAndGuestsLook() async throws {
         let server = try await TestServer(), client = SiteClient(site: server.site, keys: server.keys), id = photos[0].id
-        let share = share { $0.guestPIN = "222222"; $0.download = .web; $0.downloadPIN = "333333"; $0.downloadLimit = 1; $0.albums = [.init(title: "Feier", photoIDs: [photos[1].id, "weg"])]; $0.coverID = id; $0.accent = "b8553a"; $0.language = .english }
+        let share = share { $0.guestPIN = "222222"; $0.download = .web; $0.downloadPIN = "333333"; $0.downloadLimit = 1; $0.albums = [.init(title: "Feier", photoIDs: [photos[1].id, "weg"])]; $0.people = [.init(title: "Ada", photoIDs: [photos[0].id]), .init(title: "Weg", photoIDs: ["weg"])]; $0.coverID = id; $0.accent = "b8553a"; $0.language = .english }
         try await publish(share, to: client)
         let g = "g=\(share.token)", visitor = server.visitor(), guest = server.visitor()
         let page = try await visitor.open(g); #expect(page.text.contains("<html lang=\"en\">") && page.text.contains("content=\"?g=\(share.token)&amp;p=\""))
@@ -150,7 +150,7 @@ final class Visitor: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
         let long = try await visitor.open("\(g)&p=photos/\(id)", post: ["isLiked": true, "comment": String(repeating: "ä", count: 501)]); #expect(long.status == 413)
         let refused = try await guest.open("\(g)&p=photos/\(id)", post: ["isLiked": false, "comment": ""]); #expect(refused.status == 403)
         let seen = try JSONDecoder().decode(GalleryPage.self, from: await visitor.open("\(g)&p=photos").data)
-        #expect(seen.photos[0].isLiked && seen.photos[0].comment == "Größer? 😀" && seen.albums == [.init(title: "Feier", photoIDs: [photos[1].id])] && seen.cover == id && seen.accent == "b8553a" && seen.downloads?.needsPIN == true)
+        #expect(seen.photos[0].isLiked && seen.photos[0].comment == "Größer? 😀" && seen.albums == [.init(title: "Feier", photoIDs: [photos[1].id])] && seen.people == [.init(title: "Ada", photoIDs: [photos[0].id])] && seen.cover == id && seen.accent == "b8553a" && seen.downloads?.needsPIN == true)
         let guestView = try JSONDecoder().decode(GalleryPage.self, from: await guest.open("\(g)&p=photos").data)
         #expect(guestView.role == .guest && !guestView.photos[0].isLiked && guestView.downloads == nil)
         // Downloads: first the PIN, then up to the limit.

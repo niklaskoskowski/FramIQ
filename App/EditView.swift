@@ -361,15 +361,15 @@ final class EditSession {
         commit("Flecken", model)
     }
 
-    func searchSpots(_ model: AppModel) {
+    func searchSpots(_ model: AppModel, onClothes: Bool = false) {
         guard let photoID, let engine = model.engine else { return }
         isSearchingSpots = true
         Task { [faces] in
-            let found = await engine.suggestSpots(for: photoID, faces: faces)
+            let found = onClothes ? await engine.suggestLint(for: photoID, faces: faces) : await engine.suggestSpots(for: photoID, faces: faces)
             isSearchingSpots = false
             guard self.photoID == photoID else { return }
             let new = found.filter { spot in !draft.spots.contains { hypot($0.x - spot.x, $0.y - spot.y) < $0.radius + spot.radius } }
-            guard !new.isEmpty else { model.alert = .init(title: "Keine Flecken gefunden."); return }
+            guard !new.isEmpty else { model.alert = .init(title: onClothes ? "Keine Fusseln gefunden." : "Keine Flecken gefunden."); return }
             change(model) { $0.spots += new }
             commit("Flecken", model)
             tool = .spots
@@ -520,6 +520,13 @@ private struct EditInspector: View {
                         slider("Lachfalten", \.retouch.eyeLines, in: 0...100)
                         slider("Halsfalten", \.retouch.neckLines, in: 0...100)
                         slider("Hals angleichen", \.retouch.neckTone, in: 0...100).help("Gleicht die Farbe des Halses an das Gesicht an.")
+                        slider("Kinnlinie", \.retouch.jawLine, in: 0...100).help("Vertieft den Schatten unter dem Kinn. Die Form des Gesichts bleibt, wie sie ist.")
+                    }
+                    DisclosureGroup("Haare, Brille und Kleidung") {
+                        slider("Fliegende Haare", \.retouch.flyawayHair, in: 0...100).help("Entfernt einzelne Haare neben dem Kopf. Das geht nur vor ruhigem Hintergrund.")
+                        slider("Brillenreflexe", \.retouch.glassesGlare, in: 0...100).help("Nimmt den hellen Schleier zurück. Ist das Auge ganz überstrahlt, hilft nur ein anderes Foto.")
+                        slider("Kleidung glätten", \.retouch.clothes, in: 0...100).help("Mildert Falten in der Kleidung aller Personen.")
+                        Button(session.isSearchingSpots ? "Wird gesucht …" : "Fusseln suchen") { session.searchSpots(model, onClothes: true) }.disabled(session.isSearchingSpots)
                     }
                     Button(session.isSearchingSpots ? "Flecken werden gesucht …" : "Flecken im Gesicht suchen") { session.searchSpots(model) }.disabled(session.isSearchingSpots)
                 }

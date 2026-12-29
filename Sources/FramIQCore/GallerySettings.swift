@@ -15,6 +15,8 @@ public struct GallerySettings: Codable, Sendable, Hashable {
     }
 
     public var albums: [Album] = []
+    /// Photos of people with a name, to filter by. Only names and lists of photos, never anything about faces.
+    public var people: [Album] = []
     public var coverID: String?
     /// Encoded sRGB like `0a64d6`.
     public var accent: String?
@@ -34,10 +36,11 @@ public struct GallerySettings: Codable, Sendable, Hashable {
 
     public init() {}
 
-    private enum CodingKeys: String, CodingKey { case albums, coverID, accent, logo, language, watermark, download, downloadPIN, downloadLimit, guestPIN, guestsMayDownload }
+    private enum CodingKeys: String, CodingKey { case albums, people, coverID, accent, logo, language, watermark, download, downloadPIN, downloadLimit, guestPIN, guestsMayDownload }
     public init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         albums = try values.decodeIfPresent([Album].self, forKey: .albums) ?? []
+        people = try values.decodeIfPresent([Album].self, forKey: .people) ?? []
         coverID = try values.decodeIfPresent(String.self, forKey: .coverID)
         accent = try values.decodeIfPresent(String.self, forKey: .accent)
         logo = try values.decodeIfPresent(Data.self, forKey: .logo)
@@ -89,6 +92,7 @@ public struct GalleryPage: Codable, Sendable {
     public var hasLogo: Bool
     public var cover: String?
     public var albums: [GallerySettings.Album]
+    public var people: [GallerySettings.Album]
     public var photos: [Item]
     public var downloads: Downloads?
 
@@ -100,7 +104,8 @@ public struct GalleryPage: Codable, Sendable {
         accent = settings.accent
         hasLogo = settings.logo != nil
         cover = settings.coverID.flatMap { known.contains($0) ? $0 : nil }
-        albums = settings.albums.map { .init(title: $0.title, photoIDs: $0.photoIDs.filter(known.contains)) }.filter { !$0.photoIDs.isEmpty }
+        func shown(_ albums: [GallerySettings.Album]) -> [GallerySettings.Album] { albums.map { .init(title: $0.title, photoIDs: $0.photoIDs.filter(known.contains)) }.filter { !$0.photoIDs.isEmpty } }
+        (albums, people) = (shown(settings.albums), shown(settings.people))
         // A guest does not learn what the client chose.
         self.photos = role == .client ? photos : photos.map { .init(id: $0.id, width: $0.width, height: $0.height) }
         if share.mayDownload(role) { downloads = .init(needsPIN: settings.downloadPIN != nil && !isUnlocked, limit: settings.downloadLimit, used: used) }

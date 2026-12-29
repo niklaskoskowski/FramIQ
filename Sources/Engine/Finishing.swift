@@ -48,7 +48,10 @@ actor RemovalCache {
         let task = Task.detached(priority: .userInitiated) { find() }
         known.append((key, task))
         if known.count > 24 { known.removeFirst() }
-        return await task.value
+        let found = await task.value
+        // The preview may have been missing only for now.
+        if found == nil { known.removeAll { $0.key == key } }
+        return found
     }
 }
 
@@ -149,6 +152,13 @@ extension ProjectEngine {
         let map = await faceMap(for: photoID, faces: faces)
         guard !map.parts.isEmpty, let preview = previews.load(photoID, .preview), let pixels = PixelGrid(preview) else { return [] }
         return SpotFinder.suggest(in: pixels, map: map)
+    }
+
+    /// Lint on clothes that could be covered. The user decides here as well.
+    public func suggestLint(for photoID: String, faces: [Face]) async -> [RetouchSpot] {
+        let map = await faceMap(for: photoID, faces: faces)
+        guard map.clothes != nil, let preview = previews.load(photoID, .preview) else { return [] }
+        return await Task.detached(priority: .userInitiated) { PixelGrid(preview).map { SpotFinder.lint(in: $0, map: map) } ?? [] }.value
     }
 
     public func spot(in photoID: String, x: Double, y: Double, radius: Double) -> RetouchSpot? {

@@ -325,6 +325,25 @@ struct EditFinderTests {
 }
 
 struct PartTests {
+    @Test func onlyTheSkyChanges() throws {
+        let gray = CIImage(color: CIColor(red: 0.5, green: 0.5, blue: 0.5)).cropped(to: CGRect(x: 0, y: 0, width: 80, height: 60))
+        // The upper half, in another size.
+        let sky = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 15, width: 40, height: 15)).composited(over: CIImage(color: .black).cropped(to: CGRect(x: 0, y: 0, width: 40, height: 30)))
+        var a = Adjustments(); a.skyExposure = -1
+        func green(_ image: CIImage, _ y: Double) -> Int {
+            var v = [UInt8](repeating: 0, count: 4)
+            Renderer.context.render(image, toBitmap: &v, rowBytes: 4, bounds: CGRect(x: 40, y: y, width: 1, height: 1), format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
+            return Int(v[1])
+        }
+        let result = Renderer.render(gray, a, sky: sky)
+        #expect(a.needsSky && green(result, 50) < green(gray, 50) - 25 && abs(green(result, 10) - green(gray, 10)) <= 1)
+        a.quarterTurns = 2
+        let turned = Renderer.render(gray, a, sky: sky)
+        #expect(green(turned, 10) < green(gray, 10) - 25 && abs(green(turned, 50) - green(gray, 50)) <= 1)
+        a.backdrop = Backdrop()
+        #expect(!a.needsSky)
+    }
+
     @Test func takesOnlyTheChosenParts() throws {
         var look = Adjustments()
         look.exposure = 1; look.temperature = 20; look.sharpening = 40; look.brushes = [BrushMask()]; look.turn(clockwise: true); look.keepsLensErrors = true

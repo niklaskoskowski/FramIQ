@@ -75,13 +75,26 @@ struct FaceZones {
 
     /// Below the line of the jaw, no wider than the face.
     var neck: [[CGPoint]] {
+        // The jaw itself stays part of the face.
+        guard let line = jawLine?.map({ moved($0, 0, unit * 0.03) }) else { return [] }
+        return [line + [moved(line.last!, 0, unit * 2), moved(line.first!, 0, unit * 2)]]
+    }
+
+    /// Where the head throws its shadow on the neck.
+    var belowJaw: [[CGPoint]] {
+        guard let line = jawLine else { return [] }
+        let middle = u(Self.center(line)), half = max((u(line.last!) - u(line.first!)) / 2, 1)
+        // Runs out towards the ears.
+        func depth(_ p: CGPoint) -> Double { unit * 0.13 * (1 - pow(min(abs(u(p) - middle) / half, 1), 2) * 0.7) }
+        return [line.map { moved($0, 0, unit * 0.015) } + line.reversed().map { moved($0, 0, unit * 0.015 + depth($0)) }]
+    }
+
+    private var jawLine: [CGPoint]? {
         let eyes = outlines.eyes.map(Self.center), mouth = v(Self.center(outlines.lips))
         // From the side, the outline of the face is only a guess.
-        guard eyes.count == 2, outlines.lips.count > 2, hypot(eyes[0].x - eyes[1].x, eyes[0].y - eyes[1].y) > unit * 0.3 else { return [] }
+        guard eyes.count == 2, outlines.lips.count > 2, hypot(eyes[0].x - eyes[1].x, eyes[0].y - eyes[1].y) > unit * 0.3 else { return nil }
         let jaw = outlines.jaw.filter { v($0) > mouth }.sorted { u($0) < u($1) }
-        guard jaw.count > 3, u(jaw.last!) - u(jaw.first!) > unit * 0.3 else { return [] }
-        // The jaw itself stays part of the face.
-        let line = jaw.map { moved($0, 0, unit * 0.03) }
-        return [line + [moved(line.last!, 0, unit * 2), moved(line.first!, 0, unit * 2)]]
+        guard jaw.count > 3, u(jaw.last!) - u(jaw.first!) > unit * 0.3 else { return nil }
+        return jaw
     }
 }

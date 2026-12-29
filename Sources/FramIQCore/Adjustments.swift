@@ -77,16 +77,22 @@ public struct Retouch: Codable, Sendable, Hashable {
     public var neckTone = 0.0
     /// Evens out light and shadow on the skin without touching its color.
     public var dodgeBurn = 0.0
+    /// Shadow below the jaw. The shape of the face stays as it is.
+    public var jawLine = 0.0
+    public var glassesGlare = 0.0, flyawayHair = 0.0
+    /// Softens creases in clothes.
+    public var clothes = 0.0
     public init() {}
     public var isNeutral: Bool { self == Retouch() }
 
     /// Ready-made strengths for all faces.
     public enum Amount: CaseIterable, Sendable { case light, strong }
 
-    private enum CodingKeys: String, CodingKey { case shine, redness, darkCircles, eyeWhites, foreheadLines, eyeLines, frownLines, neckLines, neckTone, dodgeBurn }
+    private enum CodingKeys: String, CodingKey { case shine, redness, darkCircles, eyeWhites, foreheadLines, eyeLines, frownLines, neckLines, neckTone, dodgeBurn, jawLine, glassesGlare, flyawayHair, clothes }
     private static var paths: [(CodingKeys, WritableKeyPath<Retouch, Double>)] {
         [(.shine, \.shine), (.redness, \.redness), (.darkCircles, \.darkCircles), (.eyeWhites, \.eyeWhites), (.foreheadLines, \.foreheadLines),
-         (.eyeLines, \.eyeLines), (.frownLines, \.frownLines), (.neckLines, \.neckLines), (.neckTone, \.neckTone), (.dodgeBurn, \.dodgeBurn)]
+         (.eyeLines, \.eyeLines), (.frownLines, \.frownLines), (.neckLines, \.neckLines), (.neckTone, \.neckTone), (.dodgeBurn, \.dodgeBurn),
+         (.jawLine, \.jawLine), (.glassesGlare, \.glassesGlare), (.flyawayHair, \.flyawayHair), (.clothes, \.clothes)]
     }
     public init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)

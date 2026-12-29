@@ -388,12 +388,15 @@ if ($page === 'photos') {
         return ['id' => $photo['id'], 'width' => $photo['width'], 'height' => $photo['height'], 'isLiked' => $pick['isLiked'] ?? false, 'comment' => $pick['comment'] ?? ''];
     }, $gallery['photos']);
     $known = array_column($photos, null, 'id');
-    $albums = [];
-    foreach ($settings['albums'] ?? [] as $album) {
-        $own = array_values(array_filter($album['photoIDs'], function ($id) use ($known) { return isset($known[$id]); }));
-        if ($own) $albums[] = ['title' => $album['title'], 'photoIDs' => $own];
-    }
-    $result = ['title' => $gallery['title'], 'role' => $visitor['role'], 'hasLogo' => isset($settings['logo']), 'albums' => $albums, 'photos' => $photos];
+    $shown = function (array $albums) use ($known): array {
+        $result = [];
+        foreach ($albums as $album) {
+            $own = array_values(array_filter($album['photoIDs'], function ($id) use ($known) { return isset($known[$id]); }));
+            if ($own) $result[] = ['title' => $album['title'], 'photoIDs' => $own];
+        }
+        return $result;
+    };
+    $result = ['title' => $gallery['title'], 'role' => $visitor['role'], 'hasLogo' => isset($settings['logo']), 'albums' => $shown($settings['albums'] ?? []), 'people' => $shown($settings['people'] ?? []), 'photos' => $photos];
     if (isset($settings['accent'])) $result['accent'] = $settings['accent'];
     if (isset($settings['coverID'], $known[$settings['coverID']])) $result['cover'] = $settings['coverID'];
     if ($mayDownload) {

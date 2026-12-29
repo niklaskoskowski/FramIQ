@@ -9,14 +9,14 @@ let gallery = null, photos = [], shown = [], index = 0;
 
 const texts = {
   de: {
-    open: "Fotos ansehen", filter: "Filter", all: "Alle Fotos", liked: "Meine Auswahl", albums: "Alben", more: "Weitere Fotos", download: "Herunterladen", downloadOne: "Dieses Foto herunterladen",
+    open: "Fotos ansehen", filter: "Filter", all: "Alle Fotos", liked: "Meine Auswahl", albums: "Alben", people: "Personen", more: "Weitere Fotos", download: "Herunterladen", downloadOne: "Dieses Foto herunterladen",
     save: "Auswahl sichern", empty: "Noch nichts ausgewählt", photo: "Foto", close: "Schließen", comment: "Kommentar", like: "Auswählen", chosen: "ausgewählt", cancel: "Abbrechen", downloadPIN: "PIN für Downloads",
     of: (a, b) => `${a} von ${b}`, wrong: "Die PIN stimmt nicht.", gone: "Dieser Link ist nicht mehr gültig.", unreachable: "Die Fotos sind gerade nicht erreichbar. Bitte versuche es später noch einmal.",
     wait: (n) => `Zu viele Versuche. Bitte ${n === 1 ? "eine Minute" : n + " Minuten"} warten.`, unsaved: "Das wurde nicht gespeichert. Bitte versuche es später noch einmal.",
     failed: "Der Download hat nicht geklappt. Bitte versuche es später noch einmal.", limit: (n) => n < 1 ? "Du hast alle erlaubten Fotos heruntergeladen." : `Du kannst noch ${n === 1 ? "ein Foto" : n + " Fotos"} herunterladen. Öffne das Foto, das du haben möchtest.`,
   },
   en: {
-    open: "View photos", filter: "Filter", all: "All photos", liked: "My selection", albums: "Albums", more: "More photos", download: "Download", downloadOne: "Download this photo",
+    open: "View photos", filter: "Filter", all: "All photos", liked: "My selection", albums: "Albums", people: "People", more: "More photos", download: "Download", downloadOne: "Download this photo",
     save: "Save selection", empty: "Nothing selected yet", photo: "Photo", close: "Close", comment: "Comment", like: "Select", chosen: "selected", cancel: "Cancel", downloadPIN: "Download PIN",
     of: (a, b) => `${a} of ${b}`, wrong: "This PIN is not correct.", gone: "This link is no longer valid.", unreachable: "The photos cannot be reached right now. Please try again later.",
     wait: (n) => `Too many attempts. Please wait ${n === 1 ? "one minute" : n + " minutes"}.`, unsaved: "This was not saved. Please try again later.",
@@ -72,10 +72,12 @@ async function load() {
   if (cover) { $("#cover img").src = picture(cover, "large"); $("#cover").append($("h1")); }
   document.body.classList.toggle("guest", gallery.role === "guest");
   const choices = [["all", text.all], ...(gallery.role === "guest" ? [] : [["liked", text.liked]])].map(([value, title]) => new Option(title, value));
-  if (gallery.albums.length) {
+  for (const [kind, label] of [["albums", text.albums], ["people", text.people]]) {
+    // Galleries from before may not know people yet.
+    if (!gallery[kind]?.length) continue;
     const group = document.createElement("optgroup");
-    group.label = text.albums;
-    group.append(...gallery.albums.map((album, i) => new Option(album.title, `album ${i}`)));
+    group.label = label;
+    group.append(...gallery[kind].map((album, i) => new Option(album.title, `${kind} ${i}`)));
     choices.push(group);
   }
   const chosen = $("#filter").value;
@@ -109,7 +111,10 @@ function draw() {
   const filter = $("#filter").value || "all", known = new Map(photos.map((photo) => [photo.id, photo])), listed = new Set();
   let parts = [{ photos }];
   if (filter === "liked") parts = [{ photos: photos.filter((photo) => photo.isLiked) }];
-  else if (filter.startsWith("album ")) parts = [{ photos: gallery.albums[filter.slice(6)].photoIDs.map((id) => known.get(id)) }];
+  else if (/^(albums|people) /.test(filter)) {
+    const [kind, number] = filter.split(" ");
+    parts = [{ photos: gallery[kind][number].photoIDs.map((id) => known.get(id)) }];
+  }
   else if (gallery.albums.length) {
     // Every photo is shown once, in its first album.
     const first = (ids) => ids.filter((id) => !listed.has(id) && listed.add(id)).map((id) => known.get(id));
