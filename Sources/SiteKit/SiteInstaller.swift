@@ -17,6 +17,11 @@ public enum SiteInstallerError: LocalizedError {
 /// Copies one file to a server with the tools of macOS, always encrypted.
 public enum SiteInstaller {
     public static func upload(_ data: Data, named name: String = SiteFile.name, access: Site.Access, password: String) async throws {
+        try await upload(data, named: name, access: access, password: password, knownHosts: nil)
+    }
+
+    /// - Parameter knownHosts: Tests keep their servers out of the user's own list.
+    static func upload(_ data: Data, named name: String = SiteFile.name, access: Site.Access, password: String, knownHosts: URL?) async throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: "framiq-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -26,7 +31,7 @@ public enum SiteInstaller {
         guard ![access.host, access.user, access.folder, password].contains(where: { $0.contains(where: \.isNewline) }), !access.host.isEmpty, !access.host.hasPrefix("-") else { throw SiteInstallerError.unreachable }
         switch access.kind {
         case .ftps: try await ftps(file, access, password)
-        case .sftp: try await sftp(file, access, password, folder)
+        case .sftp: try await sftp(file, access, password, folder, knownHosts)
         }
     }
 
@@ -57,7 +62,7 @@ public enum SiteInstaller {
         }
     }
 
-    private static func sftp(_ file: URL, _ access: Site.Access, _ password: String, _ folder: URL) async throws {
+    private static func sftp(_ file: URL, _ access: Site.Access, _ password: String, _ folder: URL, _ knownHosts: URL?) async throws {
         // ssh asks this little program for the password. The password itself is only in its environment.
         let helper = folder.appending(path: "answer.sh")
         try "#!/bin/sh\nprintf '%s\\n' \"$FRAMIQ_ANSWER\"\n".write(to: helper, atomically: true, encoding: .utf8)
@@ -73,6 +78,7 @@ public enum SiteInstaller {
         commands += "put \(quoted(file.path)) \(quoted(file.lastPathComponent))\n"
         let host = access.host.split(separator: ":", maxSplits: 1).map(String.init), port = host.count == 2 ? host[1] : "22"
         let options = ["BatchMode=no", "StrictHostKeyChecking=accept-new", "NumberOfPasswordPrompts=1", "PreferredAuthentications=password,keyboard-interactive", "PubkeyAuthentication=no", "ConnectTimeout=20", "User=\(access.user)"]
+            + (knownHosts.map { ["UserKnownHostsFile=\($0.path)"] } ?? [])
         let result = try await run("/usr/bin/sftp", options.flatMap { ["-o", $0] } + ["-P", port, "-b", "-", host[0]], input: commands,
                                    environment: ["SSH_ASKPASS": helper.path, "SSH_ASKPASS_REQUIRE": "force", "FRAMIQ_ANSWER": password, "DISPLAY": ":0"])
         guard result.status != 0 else { return }

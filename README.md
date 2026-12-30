@@ -52,7 +52,7 @@
 - Lachen oder Blinzeln kann als geschlossene Augen gelten.
 - Panoramen sind nur mit künstlichen Schwenks geprüft, Hochzeitsmomente nur mit künstlichen Beispielen. FramIQ hält Panoramen zusammen, setzt sie aber nicht zusammen.
 - Dieselbe Person kann in mehreren Gruppen landen, zum Beispiel mit Sonnenbrille oder im Profil. Zusammenführen geht per Ziehen.
-- Der Webserver ist mit FTPS und PHP 8.3 auf einem echten Server getestet. Der Weg über SFTP ist nur in Teilen geprüft.
+- Der Webserver ist mit FTPS und PHP 8.3 auf einem echten Server getestet. SFTP ist mit dem SFTP-Server von macOS getestet, noch nicht mit einem Webhoster.
 - Für Links zu diesem Mac braucht er eine öffentliche HTTPS-Adresse, zum Beispiel über Tailscale Funnel, und er muss wach bleiben. Getestet ist das mit einem Tunnel von Cloudflare, Tailscale selbst noch nicht. Eine Galerie auf dem Webserver oder als Ordner braucht das nicht.
 - Die Kameraverbindung ist nur mit einer nachgestellten Kamera getestet. Sie nutzt die Kameraunterstützung von macOS und kann keine Belichtung einstellen. Manche Kameras lassen sich nicht vom Mac auslösen.
 - Nach einem Update fragt macOS einmal, ob FramIQ die Zugangsdaten des Webservers im Schlüsselbund lesen darf, weil die App kein Apple-Zertifikat hat.
