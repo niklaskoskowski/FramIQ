@@ -4,11 +4,11 @@ import Foundation
 /// Just enough of an SSH server for one login with a password. Behind it runs the real `sftp-server` of macOS.
 final class SSHServer: @unchecked Sendable {
     let port: Int
-    private let listener: Int32, folder: URL, user: String, password: String, key: Curve25519.Signing.PrivateKey
+    private let listener: Int32, folder: URL, user: String, password: String, identity: Curve25519.Signing.PrivateKey
 
     init(folder: URL, user: String, password: String, port: Int = 0) throws {
         (self.folder, self.user, self.password) = (folder, user, password)
-        key = Curve25519.Signing.PrivateKey()
+        identity = Curve25519.Signing.PrivateKey()
         let listener = socket(AF_INET, SOCK_STREAM, 0)
         var yes: Int32 = 1
         setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &yes, 4)
@@ -22,9 +22,9 @@ final class SSHServer: @unchecked Sendable {
         guard bound else { throw POSIXError(.EADDRINUSE) }
         self.listener = listener
         self.port = Int(in_port_t(bigEndian: address.sin_port))
-        Thread.detachNewThread { [listener, folder, user, password, key] in
+        Thread.detachNewThread { [listener, folder, user, password, identity] in
             while case let client = accept(listener, nil, nil), client >= 0 {
-                Thread.detachNewThread { try? Session(client, folder, user, password, key).serve() }
+                Thread.detachNewThread { try? Session(client, folder, user, password, identity).serve() }
             }
         }
     }
@@ -33,12 +33,12 @@ final class SSHServer: @unchecked Sendable {
     private final class Session: @unchecked Sendable {
         private struct Ended: Error {}
         private struct Direction { var key: SymmetricKey, nonce: Data }
-        private let socket: Int32, folder: URL, user: String, password: String, key: Curve25519.Signing.PrivateKey
+        private let socket: Int32, folder: URL, user: String, password: String, identity: Curve25519.Signing.PrivateKey
         private let lock = NSLock()
         private var incoming: Direction?, outgoing: Direction?, channel: UInt32 = 0
 
-        init(_ socket: Int32, _ folder: URL, _ user: String, _ password: String, _ key: Curve25519.Signing.PrivateKey) {
-            (self.socket, self.folder, self.user, self.password, self.key) = (socket, folder, user, password, key)
+        init(_ socket: Int32, _ folder: URL, _ user: String, _ password: String, _ identity: Curve25519.Signing.PrivateKey) {
+            (self.socket, self.folder, self.user, self.password, self.identity) = (socket, folder, user, password, identity)
             var yes: Int32 = 1
             setsockopt(socket, SOL_SOCKET, SO_NOSIGPIPE, &yes, 4)
         }
@@ -59,10 +59,10 @@ final class SSHServer: @unchecked Sendable {
             guard try request.byte() == 30 else { throw Ended() }
             let theirPoint = try request.string(), secret = Curve25519.KeyAgreement.PrivateKey()
             let shared = number(try secret.sharedSecretFromKeyAgreement(with: .init(rawRepresentation: theirPoint)).withUnsafeBytes { Data($0) })
-            let hostKey = string("ssh-ed25519") + string(key.publicKey.rawRepresentation), point = secret.publicKey.rawRepresentation
+            let hostKey = string("ssh-ed25519") + string(identity.publicKey.rawRepresentation), point = secret.publicKey.rawRepresentation
             let transcript = string(theirs) + string(ours) + string(clientHello) + string(hello) + string(hostKey) + string(theirPoint) + string(point) + shared
             let hash = Data(SHA256.hash(data: transcript))
-            try send(Data([31]) + string(hostKey) + string(point) + string(string("ssh-ed25519") + string(try key.signature(for: hash))))
+            try send(Data([31]) + string(hostKey) + string(point) + string(string("ssh-ed25519") + string(try identity.signature(for: hash))))
             try send(Data([21]))
             func derived(_ letter: String) -> Data { Data(SHA256.hash(data: shared + hash + Data(letter.utf8) + hash)) }
             outgoing = Direction(key: SymmetricKey(data: derived("D")), nonce: derived("B").prefix(12))
