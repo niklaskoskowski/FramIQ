@@ -1,5 +1,4 @@
 import Engine
-import Security
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -9,42 +8,38 @@ struct Sites {
     var problems: [Site.ID: String] = [:]
     /// Servers with an older file than the one in this app.
     var outdated: Set<Site.ID> = []
+    /// Servers whose keys macOS only hands over after asking.
+    var locked: Set<Site.ID> = []
+    let keys = KeyStore()
     var clients: [Site.ID: SiteClient] = [:]
-}
-
-/// Keys and passwords of the web servers.
-enum Keychain {
-    private static let service = "io.github.niklaskoskowski.framiq.webserver"
-    private static func query(_ id: String) -> [CFString: Any] { [kSecClass: kSecClassGenericPassword, kSecAttrService: service, kSecAttrAccount: id] }
-
-    static func keys(_ id: String) throws -> SiteKeys {
-        var found: CFTypeRef?
-        let status = SecItemCopyMatching(query(id).merging([kSecReturnData: true]) { $1 } as CFDictionary, &found)
-        guard status == errSecSuccess, let data = found as? Data else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
-        return try JSONDecoder().decode(SiteKeys.self, from: data)
-    }
-    static func save(_ keys: SiteKeys, _ id: String, name: String) throws {
-        let data = try JSONEncoder().encode(keys)
-        var status = SecItemUpdate(query(id) as CFDictionary, [kSecValueData: data] as CFDictionary)
-        if status == errSecItemNotFound { status = SecItemAdd(query(id).merging([kSecValueData: data, kSecAttrLabel: "\(AppInfo.name) \(name)"]) { $1 } as CFDictionary, nil) }
-        guard status == errSecSuccess else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
-    }
-    static func remove(_ id: String) { SecItemDelete(query(id) as CFDictionary) }
 }
 
 extension AppModel {
     func site(of share: Share) -> Site? { sites.list.first { $0.id == share.siteID } }
 
-    /// Reads the keychain only when it is needed, because macOS may ask the user.
-    func client(_ site: Site) throws -> SiteClient {
+    /// - Parameter asking: macOS may only ask when the user wants something from the server.
+    func client(_ site: Site, asking: Bool = true) async throws -> SiteClient {
         if let known = sites.clients[site.id], known.site == site { return known }
-        let client = SiteClient(site: site, keys: try Keychain.keys(site.id))
-        sites.clients[site.id] = client
-        return client
+        do {
+            let client = SiteClient(site: site, keys: try await sites.keys.keys(site.id, asking: asking))
+            sites.clients[site.id] = client
+            sites.locked.remove(site.id)
+            return client
+        } catch KeyStoreError.locked {
+            sites.locked.insert(site.id)
+            throw KeyStoreError.locked
+        }
     }
 
-    func save(_ site: Site, _ keys: SiteKeys) throws {
-        try Keychain.save(keys, site.id, name: site.name)
+    func unlock(_ site: Site) {
+        Task {
+            do { _ = try await client(site); await receiveFromSites(checks: true) } catch { show("Die Zugangsdaten konnten nicht gelesen werden.", error) }
+        }
+    }
+
+    func save(_ site: Site, _ keys: SiteKeys) async throws {
+        try await sites.keys.save(keys, site.id, name: site.name)
+        sites.locked.remove(site.id)
         if let index = sites.list.firstIndex(where: { $0.id == site.id }) { sites.list[index] = site } else { sites.list.append(site) }
         sites.clients[site.id] = SiteClient(site: site, keys: keys)
         sites.problems[site.id] = nil
@@ -57,7 +52,7 @@ extension AppModel {
         alert = Alert(title: "Verbindung zu „\(site.name)“ trennen?",
                       text: (count > 0 ? "Die Galerien bleiben auf dem Webserver, du kannst sie von hier aber nicht mehr ändern oder löschen. " : "") + "Die Datei \(SiteFile.name) bleibt auf dem Server liegen.",
                       action: .init(label: "Verbindung trennen", role: .destructive) {
-            Keychain.remove(site.id)
+            Task { await self.sites.keys.remove(site.id) }
             self.sites.list.removeAll { $0.id == site.id }
             self.sites.clients[site.id] = nil
             UserDefaults.standard.set(try? JSONEncoder().encode(self.sites.list), forKey: "sites")
@@ -69,11 +64,11 @@ extension AppModel {
         guard let engine else { return }
         for site in sites.list where checks || data.shares.contains(where: { $0.siteID == site.id && $0.publishedAt != nil }) {
             do {
-                let client = try client(site)
+                let client = try await client(site, asking: false)
                 if checks { if try await client.check() { sites.outdated.insert(site.id) } else { sites.outdated.remove(site.id) } }
                 if try await engine.receive(from: client), self.engine === engine { refresh() }
                 sites.problems[site.id] = nil
-            } catch is CancellationError { return } catch { sites.problems[site.id] = error.localizedDescription }
+            } catch is CancellationError { return } catch KeyStoreError.locked { sites.problems[site.id] = nil } catch { sites.problems[site.id] = error.localizedDescription }
         }
     }
 
@@ -82,7 +77,7 @@ extension AppModel {
     func publish(_ share: Share) {
         guard let site = site(of: share) else { return }
         run("Galerie wird hochgeladen", total: share.photoIDs.count) { engine in
-            let report = self.report(), client = try self.client(site)
+            let report = self.report(), client = try await self.client(site)
             let missing = try await engine.publish(share, to: client) { report($0, share.photoIDs.count) }
             self.refresh()
             if missing > 0 { self.alert = Alert(title: missing == 1 ? "Ein Foto fehlt in der Galerie" : "\(missing) Fotos fehlen in der Galerie", text: "Ihre Originale sind gerade nicht erreichbar. Schließe die Festplatte an und klicke dann auf „Aktualisieren“.") }
@@ -119,7 +114,7 @@ extension AppModel {
         let title = engine.store.url.deletingPathExtension().lastPathComponent, project = data.info.id
         Task {
             do {
-                let token = try Keychain.keys(site.id).collectionToken(project)
+                let token = try await sites.keys.keys(site.id, asking: true).collectionToken(project)
                 try await client(site).collect(token: token, title: title, galleries: shares.map(\.token))
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(site.collectionLink(token: token), forType: .string)
@@ -158,6 +153,9 @@ struct SiteSection: View {
         Section {
             ForEach(model.sites.list) { site in
                 LabeledContent {
+                    if model.sites.locked.contains(site.id) {
+                        Button("Zugriff erlauben …") { model.unlock(site) }.help("macOS fragt nach dem Passwort für deinen Schlüsselbund. Dort liegen die Zugangsdaten für den Webserver.")
+                    }
                     Menu("Anderer Mac") {
                         Button("Projekt auf dem Server sichern") { model.storeProject(on: site) }.disabled(model.isBlocked)
                         Button("Projekt vom Server öffnen …") { sheet = .projects(site) }
@@ -274,10 +272,10 @@ struct SiteSheet: View {
     }
 
     /// The keys stay the same for a server that is already connected.
-    private func prepared() throws -> (site: Site, keys: SiteKeys) {
+    private func prepared() async throws -> (site: Site, keys: SiteKeys) {
         guard let url else { throw SiteError.missing }
         var result: (site: Site, keys: SiteKeys)
-        if let existing { result = (existing, try Keychain.keys(existing.id)) } else if let draft { result = draft } else { result = (Site(address: url), SiteKeys()) }
+        if let existing { result = (existing, try await model.sites.keys.keys(existing.id, asking: true)) } else if let draft { result = draft } else { result = (Site(address: url), SiteKeys()) }
         result.site.address = url
         if way == .own { (result.site.access, result.keys.password) = (nil, "") } else {
             let host = host.trimmingCharacters(in: .whitespaces), folder = folder.trimmingCharacters(in: .whitespaces)
@@ -296,7 +294,7 @@ struct SiteSheet: View {
                 if let opened {
                     connection = try await Task.detached { [password] in try SiteTransfer.unpack(opened, password: password) }.value
                 } else {
-                    connection = try prepared()
+                    connection = try await prepared()
                     if let access = connection.site.access {
                         if !isForeign, case .foreign = await finding(of: connection) {
                             isForeign = true
@@ -308,7 +306,7 @@ struct SiteSheet: View {
                 }
                 let isOutdated = try await SiteClient(site: connection.site, keys: connection.keys).check()
                 try Task.checkCancellation()
-                try model.save(connection.site, connection.keys)
+                try await model.save(connection.site, connection.keys)
                 if isOutdated { model.sites.outdated.insert(connection.site.id) }
                 dismiss()
             } catch is CancellationError {} catch { problem = error.localizedDescription }
@@ -321,8 +319,8 @@ struct SiteSheet: View {
     }
 
     private func saveFile() {
-        do {
-            let connection = try prepared()
+        Task { do {
+            let connection = try await prepared()
             let panel = NSSavePanel()
             panel.nameFieldStringValue = SiteFile.name
             panel.prompt = "Datei sichern"
@@ -330,7 +328,7 @@ struct SiteSheet: View {
             try SiteFile.contents(for: connection.site, keys: connection.keys).write(to: target)
             draft = connection
             NSWorkspace.shared.activateFileViewerSelecting([target])
-        } catch { problem = error.localizedDescription }
+        } catch { problem = error.localizedDescription } }
     }
 
     private func openFile() {
@@ -371,7 +369,10 @@ private struct TransferSheet: View {
         panel.prompt = "Verbindung sichern"
         guard panel.runModal() == .OK, let target = panel.url else { return }
         dismiss()
-        model.attempt("Die Verbindung konnte nicht gesichert werden.") { try SiteTransfer.pack(site, Keychain.keys(site.id), password: password).write(to: target) }
+        Task {
+            do { try await SiteTransfer.pack(site, model.sites.keys.keys(site.id, asking: true), password: password).write(to: target) }
+            catch { model.show("Die Verbindung konnte nicht gesichert werden.", error) }
+        }
     }
 }
 

@@ -2,6 +2,13 @@ import Engine
 import SwiftUI
 
 @main
+enum Launch {
+    static func main() {
+        KeyStore.receiveIfAsked()
+        FramIQApp.main()
+    }
+}
+
 struct FramIQApp: App {
     @State private var model = AppModel()
 

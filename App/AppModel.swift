@@ -1037,6 +1037,7 @@ final class AppModel {
             defer { isUpdating = false }
             do {
                 try await Updater.install(update, replacing: Bundle.main.bundleURL)
+                if let new = Bundle.main.executableURL { await sites.keys.handOver(sites.list, to: new) }
                 UserDefaults.standard.set(project, forKey: "reopenProject")
                 try Updater.relaunchAfterExit(Bundle.main.bundleURL)
                 NSApp.terminate(nil)
